@@ -1,0 +1,10 @@
+{
+  "version": "1.2.0",
+  "file": "TradeJournal.html",
+  "notes": [
+    "Import von jedem Broker: CSV, Excel (.xlsx), HTML – mit Spaltenzuordnung, die je Broker gespeichert wird",
+    "Einzel-Ausführungen (Fills) werden zu Trades zusammengeführt, inkl. Teilausstiegen und Futures-Multiplikatoren",
+    "MT4-Kontoauszüge werden erkannt",
+    "Updates direkt im Journal mit automatischem Backup"
+  ]
+}
