@@ -1,10 +1,9 @@
 {
-  "version": "1.2.0",
+  "version": "1.3.0",
   "file": "TradeJournal.html",
   "notes": [
-    "Import von jedem Broker: CSV, Excel (.xlsx), HTML – mit Spaltenzuordnung, die je Broker gespeichert wird",
-    "Einzel-Ausführungen (Fills) werden zu Trades zusammengeführt, inkl. Teilausstiegen und Futures-Multiplikatoren",
-    "MT4-Kontoauszüge werden erkannt",
-    "Updates direkt im Journal mit automatischem Backup"
+    "Neu: KI-Coach – stelle Fragen zu deinem Trading, beantwortet mit deinen eigenen Daten",
+    "Wahlweise mit Claude (API-Schlüssel) oder kostenlos lokal mit Ollama",
+    "Fertige Fragen: Wochenanalyse, größte Schwäche, beste Bedingungen, Regeltreue, Verhalten nach Verlusten"
   ]
 }
