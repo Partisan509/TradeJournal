@@ -145,6 +145,7 @@ hr.s{border:0;border-top:1px solid var(--border);margin:16px 0}
 .msg.ai{background:var(--panel2);border:1px solid var(--border)}
 .msg.ai p{margin:4px 0}.msg.ai ul{margin:4px 0;padding-left:20px}.msg.ai .sub{margin:12px 0 4px}
 .mono{font-family:ui-monospace,Consolas,monospace;font-size:12px;white-space:pre;overflow:auto}
+#banner.info{background:color-mix(in srgb,var(--accent) 16%,var(--bg));border-bottom-color:var(--accent)}
 </style></head>
 <body>
 <aside id="side"><div class="logo"><div class="lg"><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M3 17l6-6 4 4 8-8M15 7h6v6"/></svg></div><div><b>TradeJournal</b><small>Performance Hub</small></div></div><nav id="nav"></nav><div class="foot"></div></aside>
@@ -209,6 +210,7 @@ const IC = {
   warn: '<path d="M10.3 3.9L1.8 18a2 2 0 0 0 1.7 3h17a2 2 0 0 0 1.7-3L13.7 3.9a2 2 0 0 0-3.4 0zM12 9v4M12 17h.01"/>',
   link: '<path d="M10 13a5 5 0 0 0 7.5.5l3-3a5 5 0 0 0-7-7l-1.7 1.7M14 11a5 5 0 0 0-7.5-.5l-3 3a5 5 0 0 0 7 7l1.7-1.7"/>',
   bot: '<rect x="4" y="8" width="16" height="12" rx="3"/><path d="M12 4v4M9 13v2M15 13v2M2 14h2M20 14h2"/><circle cx="12" cy="3" r="1"/>',
+  mic: '<rect x="9" y="2" width="6" height="12" rx="3"/><path d="M5 10a7 7 0 0 0 14 0M12 17v5M8 22h8"/>',
   calc: '<rect x="4" y="2" width="16" height="20" rx="2"/><path d="M8 6h8M8 10h.01M12 10h.01M16 10h.01M8 14h.01M12 14h.01M16 14h.01M8 18h.01M12 18h.01M16 18h.01"/>',
 };
 const ic = (n, s = 18, extra = '') => `<svg width="${s}" height="${s}" viewBox="0 0 24 24" ${/fill=/.test(extra) ? '' : 'fill="none"'} ${/stroke=/.test(extra) ? '' : 'stroke="currentColor"'} stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" ${extra}>${IC[n] || ''}</svg>`;
@@ -445,30 +447,66 @@ function retimeAccount(a) { for (const t of S.trades) if (t.accountId === a.id &
 
 /* ================= Auto-Import (folder watch) ================= */
 const Auto = {
-  handle: null, timer: null, status: 'aus', last: 0, seen: {},
+  handle: null, timer: null, status: 'aus', last: 0, seen: {}, files: [],
   async init() { try { this.handle = await DB.get('kv', 'dirHandle'); if (this.handle && (await this.handle.queryPermission({ mode: 'read' })) === 'granted') this.start(); else if (this.handle) this.status = 'wartet'; } catch (e) { } },
   async pick() {
     if (!window.showDirectoryPicker) { toast('Dein Browser unterstützt keinen Ordnerzugriff – bitte Chrome oder Edge verwenden.'); return; }
     this.handle = await window.showDirectoryPicker({ mode: 'read', id: 'tjmt5' }); await DB.put('kv', 'dirHandle', this.handle); this.start();
   },
-  async resume() { if (!this.handle) return this.pick(); if ((await this.handle.requestPermission({ mode: 'read' })) === 'granted') this.start(); },
-  start() { this.status = 'aktiv'; clearInterval(this.timer); this.poll(); this.timer = setInterval(() => this.poll(), 5000); renderSide(); },
+  async resume() {
+    if (!this.handle) return this.pick();
+    let r = 'error', err = '';
+    try { r = await this.handle.requestPermission({ mode: 'read' }); } catch (e) { err = e.name + ': ' + e.message; console.warn(e); }
+    if (r === 'granted') { this.start(); return; }
+    // Fallback: Ordner einfach neu wählen (neuer Klick = neue Erlaubnis)
+    const m = modal(`<h2>Ordner neu wählen</h2><p>Der Browser hat die gespeicherte Erlaubnis nicht wieder freigegeben${err ? ' <span class="mut">(' + esc(err) + ')</span>' : ''}. Wähle den Ordner einfach noch einmal aus: <b>Dokumente → TradeJournal</b>.</p><div class="row" style="justify-content:flex-end"><button class="btn" onclick="closeModal()">Abbrechen</button><button class="btn pri" id="repick">Ordner wählen</button></div>`);
+    $('#repick', m).onclick = () => { closeModal(); this.pick().then(route).catch(e => e.name !== 'AbortError' && toast(e.message)); };
+  },
+  start() { this.status = 'aktiv'; this.last = 0; clearInterval(this.timer); this.poll(); this.timer = setInterval(() => this.poll(), 5000); renderSide(); },
   stop() { clearInterval(this.timer); this.status = 'aus'; renderSide(); },
   async poll() {
     try {
-      let total = 0;
-      for await (const [name, h] of this.handle.entries()) {
-        if (h.kind !== 'file' || !/\.csv$/i.test(name)) continue;
+      let total = 0; const files = [];
+      // collect CSVs: in the chosen folder and up to 2 levels below (works even if the parent folder was picked)
+      const shots = [], cmds = [];
+      const walk = async (dh, depth, path) => { for await (const [n, h] of dh.entries()) { if (h.kind === 'file' && /\.csv$/i.test(n)) files.push([path + n, h]); else if (h.kind === 'file' && /^\d+_\d+_(open|close)\.png$/i.test(n)) shots.push([n, h]); else if (h.kind === 'file' && /\.tjcmd\.json$/i.test(n)) cmds.push([n, h]); else if (h.kind === 'directory' && depth < 3 && !/^(backups|update|für github)/i.test(n)) await walk(h, depth + 1, path + n + '/'); } };
+      await walk(this.handle, 0, ''); const prevN = this.files.length, first = !this.last; this.files = files.map(f => f[0]);
+      for (const [name, h] of files) {
         const f = await h.getFile(); if (this.seen[name] === f.lastModified + ':' + f.size) continue; this.seen[name] = f.lastModified + ':' + f.size;
-        const { rows } = parseCSV(await readText(f)); if (!rows.length) continue;
+        const { rows } = parseCSV(await readText(f));
+        if (!rows.length) { // neues Konto ohne Trades: trotzdem schon anlegen
+          const fm = name.split('/').pop().match(/^trades_(\d+)\.csv$/i);
+          if (fm && fm[1] !== '0' && !S.accounts.some(x => String(x.login) === fm[1])) { const na = newAccount({ name: 'MT5 ' + fm[1], login: fm[1], broker: '' }); S.accounts.push(na); total += 0; this.newAcc = (this.newAcc || 0) + 1; }
+          continue;
+        }
         const byLogin = {}; for (const r of rows) (byLogin[r.login || name] = byLogin[r.login || name] || []).push(r);
         for (const [login, rs] of Object.entries(byLogin)) {
+          if (!login || login === '0' || /^trades_0\.csv$/i.test(name.split('/').pop())) continue; // EA schrieb während Kontowechsel ohne Login
           let a = S.accounts.find(x => String(x.login) === String(login));
-          if (!a) { a = newAccount({ name: (rs[0].company ? rs[0].company + ' ' : 'MT5 ') + login, login, broker: rs[0].company || rs[0].server || '' }); S.accounts.push(a); }
+          if (!a) { a = newAccount({ name: (rs[0].company ? rs[0].company + ' ' : 'MT5 ') + login, login, broker: rs[0].company || rs[0].server || '' }); S.accounts.push(a); autoChallenge(a); }
+          else if (!a.broker && (rs[0].company || rs[0].server)) { a.broker = rs[0].company || rs[0].server; if (/^MT5 \d+$/.test(a.name) && rs[0].company) a.name = rs[0].company + ' ' + login; autoChallenge(a); }
           const r = mergeRows(a.id, rs); total += r.added;
         }
       }
+      // Eintrage-Dateien (z. B. von Claude): einmalig übernehmen
+      for (const [n, h] of cmds) {
+        const f = await h.getFile(); const key = n + ':' + f.lastModified; S.settings.appliedCmds = S.settings.appliedCmds || [];
+        if (S.settings.appliedCmds.includes(key)) continue;
+        try { const msg = applyCmd(JSON.parse(await f.text())); S.settings.appliedCmds.push(key); computeBalances(); save(); toast('Übernommen: ' + msg, 5000); if (!$('#modal').classList.contains('on')) route(); }
+        catch (e) { console.warn(e); S.settings.appliedCmds.push(key); save(); toast('Eintrage-Datei „' + n + '“ fehlerhaft: ' + e.message, 6000); }
+      }
+      // EA-Screenshots an den passenden Trade hängen
+      for (const [n, h] of shots) {
+        const [, login, ticket, kind] = n.match(/^(\d+)_(\d+)_(open|close)/i);
+        const a = S.accounts.find(x => String(x.login) === login); if (!a) continue;
+        const t = S.trades.find(x => x.accountId === a.id && String(x.ticket) === ticket); if (!t) continue; // Trade noch nicht da – nächster Durchlauf
+        t.autoShots = t.autoShots || []; if (t.autoShots.includes(n)) continue;
+        try { const id = await storeImage(await h.getFile()); t.images = t.images || []; if (kind.toLowerCase() === 'open') t.images.unshift(id); else t.images.push(id); t.autoShots.push(n); total += 0; this.newShots = (this.newShots || 0) + 1; } catch (e) { console.warn('Screenshot', n, e); }
+      }
+      if (this.newAcc) { const k = this.newAcc; this.newAcc = 0; save(); toast(`Neues Konto erkannt (${k}) – die Challenge wird beim ersten Trade automatisch angelegt.`, 6000); if (!$('#modal').classList.contains('on')) route(); }
+      if (this.newShots) { const k = this.newShots; this.newShots = 0; save(); toast(`Auto-Import: ${k} Screenshot${k > 1 ? 's' : ''} angehängt`); if (/^#\/trade/.test(location.hash) && !$('#modal').classList.contains('on')) route(); }
       this.last = Date.now();
+      if (!total && (first || prevN !== this.files.length) && location.hash.startsWith('#/konten') && !$('#modal').classList.contains('on')) route();
       if (total) { computeBalances(); save(); toast(`Auto-Import: ${total} neue${total === 1 ? 'r Trade' : ' Trades'}`); route(); }
     } catch (e) { console.warn(e); this.status = 'Fehler: ' + e.message; clearInterval(this.timer); renderSide(); }
   },
@@ -482,6 +520,48 @@ document.addEventListener('keydown', e => { if (e.key === 'Escape') closeModal()
 async function showImage(id) { const u = await imgUrl(id); modal(`<img class="full" src="${u}">`, true); $('#modal .box').onclick = closeModal; }
 function confirmBox(msg, ok) { const b = modal(`<h2>Bist du sicher?</h2><p>${msg}</p><div class="row" style="justify-content:flex-end;margin-top:18px"><button class="btn" id="cn">Abbrechen</button><button class="btn pri" id="cy">Ja</button></div>`); $('#cn', b).onclick = closeModal; $('#cy', b).onclick = () => { closeModal(); ok(); }; }
 function downloadBlob(name, data, type = 'application/octet-stream') { const b = data instanceof Blob ? data : new Blob([data], { type }); const a = document.createElement('a'); a.href = URL.createObjectURL(b); a.download = name; a.click(); setTimeout(() => URL.revokeObjectURL(a.href), 2000); }
+
+/** apply a command file: { accounts:[{login,startBalance,name}], programs:[{firm,name,payouts,phases:[{name,login,size,targetPct,dailyPct,maxPct,ddType,status,fee}]}] } */
+function applyCmd(cmd) {
+  const done = [];
+  for (const a of cmd.accounts || []) {
+    let ac = S.accounts.find(x => String(x.login) === String(a.login));
+    if (!ac) { ac = newAccount({ login: String(a.login), name: a.name || 'Konto ' + a.login }); S.accounts.push(ac); }
+    for (const k of ['startBalance', 'name', 'broker', 'tz', 'archived']) if (a[k] != null) ac[k] = k === 'startBalance' ? +a[k] : a[k];
+    done.push('Konto ' + a.login);
+  }
+  for (const p of cmd.programs || []) {
+    let pr = S.programs.find(x => x.name === p.name && (x.firm || '') === (p.firm || ''));
+    if (!pr) { pr = { id: uid(), firm: p.firm || '', name: p.name, created: Date.now(), payouts: [], phases: [] }; S.programs.push(pr); }
+    if (p.payouts) pr.payouts = p.payouts.map(x => ({ id: uid(), date: x.date, amount: +x.amount }));
+    if (p.phases) pr.phases = p.phases.map(ph => { const ac = ph.login != null ? S.accounts.find(x => String(x.login) === String(ph.login)) : null; return { id: uid(), name: ph.name || 'Phase 1', accountId: ac ? ac.id : '', size: +ph.size || 0, targetPct: +ph.targetPct || 0, dailyPct: +ph.dailyPct || 0, maxPct: +ph.maxPct || 0, ddType: ph.ddType === 'trailing' ? 'trailing' : 'static', status: ph.status || 'aktiv', fee: +ph.fee || 0, tradeRiskPct: ph.tradeRiskPct != null ? +ph.tradeRiskPct : undefined, tradeRiskOut: ph.tradeRiskOut != null ? +ph.tradeRiskOut : undefined }; });
+    done.push('Challenge „' + p.name + '“');
+  }
+  for (const pp of cmd.phasePatch || []) { // Felder bestehender Phasen ändern, per Kontonummer
+    const ac = S.accounts.find(x => String(x.login) === String(pp.login)); if (!ac) continue;
+    for (const p of S.programs) for (const ph of p.phases) if (ph.accountId === ac.id) { Object.assign(ph, pp.set || {}); done.push('Regeln für ' + pp.login); }
+  }
+  for (const t of cmd.templates || []) {
+    S.settings.propTemplates = S.settings.propTemplates || [];
+    const ex = S.settings.propTemplates.find(x => x.name === t.name && (x.firm || '') === (t.firm || ''));
+    const v = { id: ex?.id || uid(), firm: t.firm || '', name: t.name, match: t.match || t.firm || '', phase: t.phase || 'Phase 1', size: +t.size || 0, targetPct: +t.targetPct || 0, dailyPct: +t.dailyPct || 0, maxPct: +t.maxPct || 0, ddType: t.ddType === 'trailing' ? 'trailing' : 'static', fee: +t.fee || 0, tradeRiskPct: t.tradeRiskPct != null ? +t.tradeRiskPct : undefined, tradeRiskOut: t.tradeRiskOut != null ? +t.tradeRiskOut : undefined, auto: t.auto !== false };
+    if (ex) Object.assign(ex, v); else S.settings.propTemplates.push(v);
+    done.push('Vorlage „' + t.name + '“');
+  }
+  return done.join(', ') || 'nichts';
+}
+
+/* ---- Challenge-Vorlagen: neue Konten automatisch als Challenge anlegen ---- */
+function templatesFor(a) { const txt = ((a.broker || '') + ' ' + (a.name || '')).toLowerCase(); return (S.settings.propTemplates || []).filter(t => t.match && txt.includes(t.match.toLowerCase())); }
+function hasChallenge(a) { return S.programs.some(p => p.phases.some(ph => ph.accountId === a.id)); }
+function applyTemplate(t, a, quiet) {
+  if (hasChallenge(a)) return false;
+  if (!+a.startBalance) a.startBalance = +t.size || 0;
+  S.programs.push({ id: uid(), firm: t.firm || '', name: (t.name || 'Challenge') + ' ' + (a.login || ''), created: Date.now(), payouts: [], phases: [{ id: uid(), name: t.phase || 'Phase 1', accountId: a.id, size: +t.size || 0, targetPct: +t.targetPct || 0, dailyPct: +t.dailyPct || 0, maxPct: +t.maxPct || 0, ddType: t.ddType || 'static', status: 'aktiv', fee: +t.fee || 0, tradeRiskPct: t.tradeRiskPct, tradeRiskOut: t.tradeRiskOut }] });
+  if (!quiet) toast(`Neues Konto ${a.login}: Challenge „${t.name}“ automatisch angelegt`, 6000);
+  return true;
+}
+function autoChallenge(a) { const ts = templatesFor(a).filter(t => t.auto !== false); if (ts.length === 1) return applyTemplate(ts[0], a); return false; }
 
 /* ================= Canvas charts ================= */
 function prepCanvas(c, h) { const dpr = window.devicePixelRatio || 1; const w = c.clientWidth || c.parentElement.clientWidth || 600; c.style.height = h + 'px'; c.width = w * dpr; c.height = h * dpr; const x = c.getContext('2d'); x.setTransform(dpr, 0, 0, dpr, 0, 0); return { x, w, h }; }
@@ -915,33 +995,41 @@ VIEWS.prop = el => {
   $('#pnew').onclick = () => { S.programs.push({ id: uid(), firm: '', name: 'Neue Challenge', created: Date.now(), payouts: [], phases: [{ id: uid(), name: 'Phase 1', accountId: '', size: 100000, targetPct: 8, dailyPct: 5, maxPct: 10, ddType: 'static', status: 'aktiv', fee: 0 }] }); save(); route(); };
   const fees = sum(S.programs.flatMap(p => p.phases.map(x => +x.fee || 0))), pays = sum(S.programs.flatMap(p => p.payouts.map(x => +x.amount || 0)));
   el.insertAdjacentHTML('beforeend', `<div class="grid g4" style="margin-bottom:16px">${[['Challenges', S.programs.length, ''], ['Gebühren gesamt', money(-fees, true), fees ? 'neg' : ''], ['Auszahlungen gesamt', money(pays, true), pays ? 'pos' : ''], ['Bilanz', money(pays - fees, true), cls(pays - fees)]].map(([k, v, c]) => `<div class="card kpi"><div class="l">${k}</div><div class="v ${c}">${v}</div></div>`).join('')}</div>`);
-  if (!S.programs.length) { el.insertAdjacentHTML('beforeend', '<div class="card empty">Noch keine Challenge angelegt. Verknüpfe jede Phase mit dem passenden MT5-Konto – dann rechnet der Tracker alles automatisch.</div>'); return; }
+  if (!S.programs.length) { el.insertAdjacentHTML('beforeend', '<div class="card empty">Noch keine Challenge angelegt. Verknüpfe jede Phase mit dem passenden MT5-Konto – dann rechnet der Tracker alles automatisch.</div>'); propTemplatesSection(el); return; }
   for (const p of S.programs) {
     const pf = sum(p.phases.map(x => +x.fee || 0)), pp = sum(p.payouts.map(x => +x.amount || 0));
     const card = document.createElement('div'); card.className = 'card'; card.style.marginBottom = '16px';
-    card.innerHTML = `<div class="row"><input type="text" data-f="firm" value="${esc(p.firm)}" placeholder="Firma" style="max-width:200px"><input type="text" data-f="name" value="${esc(p.name)}" style="max-width:260px;font-weight:600"><div style="flex:1"></div><span class="mut">Bilanz: <b class="${cls(pp - pf)}">${money(pp - pf, true)}</b></span><button class="btn sm" data-addph>${ic('plus', 13)} Phase</button><button class="btn sm dan" data-delp>${ic('trash', 13)}</button></div>
+    card.innerHTML = `<div class="row"><input type="text" data-f="firm" value="${esc(p.firm)}" placeholder="Firma" style="max-width:200px"><input type="text" data-f="name" value="${esc(p.name)}" style="max-width:260px;font-weight:600"><div style="flex:1"></div><span class="mut">Bilanz: <b class="${cls(pp - pf)}">${money(pp - pf, true)}</b></span><button class="btn sm" data-tpl title="Diese Challenge als Vorlage für neue Konten speichern">Als Vorlage</button><button class="btn sm" data-addph>${ic('plus', 13)} Phase</button><button class="btn sm dan" data-delp>${ic('trash', 13)}</button></div>
     <div style="display:grid;grid-template-columns:repeat(${p.phases.length * 2 - 1},auto);gap:10px;margin-top:16px;overflow:auto">${p.phases.map((ph, i) => { const s = phaseStats(ph); return `${i ? `<div class="arrow">${ic('r', 20)}</div>` : ''}<div class="phase ${ph.status === 'aktiv' ? 'act' : ''}" style="min-width:300px">
       <div class="row"><input type="text" data-ph="${i}:name" value="${esc(ph.name)}" style="font-weight:600;max-width:140px"><select data-ph="${i}:status" style="width:auto">${['aktiv', 'bestanden', 'nicht bestanden', 'pausiert'].map(x => `<option ${x === ph.status ? 'selected' : ''}>${x}</option>`).join('')}</select><button class="btn sm dan" data-delph="${i}" title="Phase entfernen">${ic('x', 13)}</button></div>
       <div class="grid g2" style="margin-top:10px;gap:8px"><div><label class="f">Konto</label><select data-ph="${i}:accountId"><option value="">– nicht verknüpft –</option>${S.accounts.map(a => `<option value="${a.id}" ${a.id === ph.accountId ? 'selected' : ''}>${esc(a.name)}</option>`).join('')}</select></div><div><label class="f">Kontogröße</label><input type="number" data-ph="${i}:size" value="${ph.size}"></div>
       <div><label class="f">Gewinnziel %</label><input type="number" step="any" data-ph="${i}:targetPct" value="${ph.targetPct}"></div><div><label class="f">Tagesverlust %</label><input type="number" step="any" data-ph="${i}:dailyPct" value="${ph.dailyPct}"></div>
       <div><label class="f">Max. Verlust %</label><input type="number" step="any" data-ph="${i}:maxPct" value="${ph.maxPct}"></div><div><label class="f">Drawdown-Art</label><select data-ph="${i}:ddType"><option value="static" ${ph.ddType === 'static' ? 'selected' : ''}>Statisch</option><option value="trailing" ${ph.ddType === 'trailing' ? 'selected' : ''}>Trailing (bis Startkapital)</option></select></div>
-      <div><label class="f">Gebühr</label><input type="number" step="any" data-ph="${i}:fee" value="${ph.fee}"></div></div>
+      <div><label class="f">Gebühr</label><input type="number" step="any" data-ph="${i}:fee" value="${ph.fee}"></div>
+      <div><label class="f">Max. Verlust pro Trade %</label><input type="number" step="any" data-ph="${i}:tradeRiskPct" value="${ph.tradeRiskPct ?? ''}" placeholder="keine Regel"></div>
+      <div><label class="f">Raus nach X Überschreitungen</label><input type="number" step="1" min="0" data-ph="${i}:tradeRiskOut" value="${ph.tradeRiskOut ?? ''}" placeholder="nur Hinweis"></div>
+      <div><label class="f">Status automatisch</label><label class="row" style="gap:6px;margin-top:8px"><input type="checkbox" data-pa="${i}" ${ph.autoStatus !== false ? 'checked' : ''}> bei Ziel / Verlustgrenze umstellen</label></div></div>
+      ${ph.statusAuto ? `<div class="fh" style="margin-top:6px">Automatisch auf „${esc(ph.status)}“ gesetzt am ${fdt(ph.statusAuto.at)}: ${esc(ph.statusAuto.why)}</div>` : ''}
       ${s ? `<hr class="s">${ph.targetPct ? `<div class="row" style="justify-content:space-between"><span class="mut">Fortschritt zum Ziel</span><b class="${cls(s.pnl)}">${money(s.pnl, true)} / ${money(s.target - s.start)}</b></div><div class="prog" style="margin:6px 0 12px"><i style="width:${Math.max(0, s.progress)}%;background:var(--green)"></i></div>` : ''}
         <div class="dl"><span>Kontostand</span><span>${money(s.bal)}</span></div>
         <div class="dl"><span>Puffer bis Max.-Verlust</span><span class="${s.buffer < s.start * .02 ? 'neg' : ''}">${money(s.buffer)} <span class="mut">(Grenze ${money(s.floor)})</span></span></div>
         <div class="prog" style="margin:4px 0 8px"><i style="width:${clamp(s.buffer / (s.start * ph.maxPct / 100) * 100, 0, 100)}%;background:${s.buffer < s.start * ph.maxPct / 100 * .3 ? 'var(--red)' : 'var(--accent)'}"></i></div>
         <div class="dl"><span>Puffer Tagesverlust heute</span><span class="${s.dailyBuf < s.start * ph.dailyPct / 100 * .3 ? 'neg' : ''}">${money(s.dailyBuf)}</span></div>
-        <div class="dl"><span>Handelstage · Trades</span><span>${s.days} · ${s.n}</span></div>` : '<div class="fh" style="margin-top:10px">Konto verknüpfen, um Fortschritt und Puffer zu sehen.</div>'}</div>`; }).join('')}</div>
+        <div class="dl"><span>Handelstage · Trades</span><span>${s.days} · ${s.n}</span></div>${propRiskInfo(ph)}` : '<div class="fh" style="margin-top:10px">Konto verknüpfen, um Fortschritt und Puffer zu sehen.</div>'}</div>`; }).join('')}</div>
     <div class="sub" style="margin-top:18px">Auszahlungen</div><div class="row">${p.payouts.map((x, i) => `<span class="pill">${fdk(x.date)} · <b class="pos">${money(+x.amount)}</b> <a data-delpay="${i}" class="mut">${ic('x', 12)}</a></span>`).join('')}<input type="date" data-payd style="width:auto"><input type="number" data-paya placeholder="Betrag" style="width:120px"><button class="btn sm" data-addpay>${ic('plus', 13)} Auszahlung</button></div>`;
     el.appendChild(card);
     $$('[data-f]', card).forEach(i => i.oninput = () => { p[i.dataset.f] = i.value; save(); });
     $$('[data-ph]', card).forEach(i => i.onchange = () => { const [ix, k] = i.dataset.ph.split(':'); const ph = p.phases[+ix]; ph[k] = i.type === 'number' ? +i.value : i.value; save(); route(); });
+    $$('[data-pa]', card).forEach(x => x.onchange = () => { p.phases[+x.dataset.pa].autoStatus = x.checked; save(); });
+    $$('[data-ph]', card).forEach(i => { if (i.dataset.ph.endsWith(':status')) i.addEventListener('change', () => { const ph = p.phases[+i.dataset.ph.split(':')[0]]; delete ph.statusAuto; if (i.value === 'aktiv') ph.autoStatus = ph.autoStatus; save(); }); });
+    $('[data-tpl]', card).onclick = () => { const ph = p.phases.find(x => x.status === 'aktiv') || p.phases[0]; if (!ph) return; S.settings.propTemplates = S.settings.propTemplates || []; const nm = p.name.replace(/\s*\d{4,}\s*$/, '').trim() || p.name; const ex = S.settings.propTemplates.find(t => t.name === nm && t.firm === p.firm); const t = { id: ex?.id || uid(), firm: p.firm, name: nm, match: ex?.match || (p.firm || '').split(' ').slice(0, 2).join(' '), phase: ph.name, size: ph.size, targetPct: ph.targetPct, dailyPct: ph.dailyPct, maxPct: ph.maxPct, ddType: ph.ddType, fee: ph.fee, tradeRiskPct: ph.tradeRiskPct, tradeRiskOut: ph.tradeRiskOut, auto: true }; if (ex) Object.assign(ex, t); else S.settings.propTemplates.push(t); save(); toast('Vorlage „' + nm + '“ gespeichert'); route(); };
     $('[data-addph]', card).onclick = () => { const l = p.phases[p.phases.length - 1]; p.phases.push({ ...l, id: uid(), name: p.phases.length === 1 ? 'Phase 2' : 'Funded', accountId: '', status: 'aktiv', fee: 0, targetPct: p.phases.length === 1 ? 5 : 0 }); save(); route(); };
     $('[data-delp]', card).onclick = () => confirmBox('Diese Challenge löschen?', () => { S.programs = S.programs.filter(x => x !== p); save(); route(); });
     $$('[data-delph]', card).forEach(b => b.onclick = () => { p.phases.splice(+b.dataset.delph, 1); save(); route(); });
     $$('[data-delpay]', card).forEach(b => b.onclick = () => { p.payouts.splice(+b.dataset.delpay, 1); save(); route(); });
     $('[data-addpay]', card).onclick = () => { const d = $('[data-payd]', card).value, a = +$('[data-paya]', card).value; if (!d || !a) { toast('Datum und Betrag eingeben'); return; } p.payouts.push({ id: uid(), date: d, amount: a }); save(); route(); };
   }
+  propTemplatesSection(el);
   el.insertAdjacentHTML('beforeend', '<div class="help">Die Puffer werden auf Basis geschlossener Trades berechnet (Balance). Viele Prop-Firmen rechnen den Tagesverlust auf Equity inkl. offener Positionen – prüfe die genauen Regeln deiner Firma.</div>');
 };
 
@@ -972,6 +1060,52 @@ VIEWS.rechner = el => {
   $$('input,select', el).forEach(i => i.oninput = calc); calc();
 };
 
+function propTemplatesSection(el) {
+  const T = S.settings.propTemplates || [];
+  const orphans = S.accounts.filter(a => !a.archived && !a.demo && !hasChallenge(a));
+  const card = document.createElement('div'); card.className = 'card'; card.style.margin = '16px 0';
+  card.innerHTML = `<h3>Challenge-Vorlagen<span class="r mut">neue Konten werden automatisch als Challenge angelegt</span></h3>
+   ${T.length ? `<table class="t"><thead><tr><th>Vorlage</th><th>Erkennen an Broker</th><th class="r">Größe</th><th class="r">Ziel</th><th class="r">Tag</th><th class="r">Max.</th><th>DD</th><th class="r">Gebühr</th><th>Automatisch</th><th></th></tr></thead><tbody>${T.map((t, i) => `<tr><td><b>${esc(t.firm)}</b> · ${esc(t.name)}</td><td><input type="text" data-tm="${i}" value="${esc(t.match)}" style="max-width:180px;padding:4px 8px"></td><td class="r">${money(+t.size)}</td><td class="r">${fmt(t.targetPct, 1)} %</td><td class="r">${fmt(t.dailyPct, 1)} %</td><td class="r">${fmt(t.maxPct, 1)} %</td><td>${t.ddType === 'trailing' ? 'trailing' : 'statisch'}</td><td class="r">${money(+t.fee)}</td><td><input type="checkbox" data-ta="${i}" ${t.auto !== false ? 'checked' : ''}></td><td class="r"><button class="btn sm dan" data-td="${i}">${ic('trash', 13)}</button></td></tr>`).join('')}</tbody></table>
+   <div class="fh" style="margin-top:8px">Taucht ein neues Konto auf, dessen Broker den Text unter „Erkennen an Broker“ enthält, wird die Challenge sofort angelegt – Startkapital inklusive.</div>`
+   : '<div class="mut">Noch keine Vorlage. Bei einer bestehenden Challenge oben auf „Als Vorlage“ klicken.</div>'}
+   ${orphans.length && T.length ? `<div class="sub">Konten ohne Challenge</div>${orphans.map(a => `<div class="row" style="margin:6px 0"><span style="min-width:260px"><span style="color:${a.color}">●</span> ${esc(a.name)}</span>${T.map((t, i) => `<button class="btn sm" data-ap="${a.id}:${i}">als „${esc(t.name)}“ anlegen</button>`).join('')}</div>`).join('')}` : ''}`;
+  el.appendChild(card);
+  $$('[data-tm]', card).forEach(x => x.onchange = () => { T[+x.dataset.tm].match = x.value.trim(); save(); });
+  $$('[data-ta]', card).forEach(x => x.onchange = () => { T[+x.dataset.ta].auto = x.checked; save(); });
+  $$('[data-td]', card).forEach(b => b.onclick = () => confirmBox('Vorlage löschen? Bestehende Challenges bleiben erhalten.', () => { T.splice(+b.dataset.td, 1); save(); route(); }));
+  $$('[data-ap]', card).forEach(b => b.onclick = () => { const [aid, ti] = b.dataset.ap.split(':'); applyTemplate(T[+ti], acc(aid)); computeBalances(); save(); route(); });
+}
+
+/* ---- Status automatisch: Ziel erreicht -> bestanden, Verlustgrenze gerissen -> nicht bestanden ---- */
+function checkPropStatus() {
+  const msgs = [];
+  for (const p of S.programs) for (const ph of p.phases) {
+    if (ph.status !== 'aktiv' || !ph.accountId || ph.autoStatus === false) continue;
+    const s = phaseStats(ph); if (!s || !s.n) continue;
+    let st = null, why = '';
+    if (s.buffer <= 0) { st = 'nicht bestanden'; why = `Verlustgrenze von ${money(s.floor)} erreicht`; }
+    else if (ph.dailyPct && s.dailyBuf <= 0) { st = 'nicht bestanden'; why = 'Tagesverlust-Limit überschritten'; }
+    else if (ph.targetPct > 0 && s.pnl >= s.target - s.start) { st = 'bestanden'; why = `Gewinnziel von ${money(s.target - s.start)} erreicht`; }
+    if (st) { ph.status = st; ph.statusAuto = { at: Date.now(), why }; msgs.push(`${p.name} – ${ph.name}: ${st} (${why})`); }
+  }
+  // 1-%-Regel: Verlust pro Trade über dem Limit
+  for (const p of S.programs) for (const ph of p.phases) {
+    if (!ph.accountId || !(ph.tradeRiskPct > 0) || ph.status !== 'aktiv') continue;
+    const lim = (+ph.size || 0) * ph.tradeRiskPct / 100; ph.riskSeen = ph.riskSeen || [];
+    for (const t of S.trades) if (t.accountId === ph.accountId && net(t) < -lim - 0.005 && !ph.riskSeen.includes(t.id)) { ph.riskSeen.push(t.id); msgs.push(`${p.name}: Trade ${t.symbol} vom ${fdt(t.close)} hat ${money(-net(t))} verloren – mehr als ${fmt(ph.tradeRiskPct, 1)} % (${money(lim)}) pro Trade` + (ph.tradeRiskOut > 0 ? ` (${ph.riskSeen.length}. von max. ${ph.tradeRiskOut})` : '')); }
+    const cnt = S.trades.filter(t => t.accountId === ph.accountId && net(t) < -lim - 0.005).length;
+    if (ph.tradeRiskOut > 0 && cnt >= ph.tradeRiskOut && ph.autoStatus !== false) { ph.status = 'nicht bestanden'; ph.statusAuto = { at: Date.now(), why: `${cnt}× mehr als ${fmt(ph.tradeRiskPct, 1)} % Verlust pro Trade (raus ab ${ph.tradeRiskOut}×)` }; msgs.push(`${p.name} – ${ph.name}: nicht bestanden (${ph.statusAuto.why})`); }
+    else if (ph.tradeRiskOut > 1 && cnt === ph.tradeRiskOut - 1 && !ph.riskLastWarn) { ph.riskLastWarn = true; msgs.push(`${p.name}: Achtung – noch EINE Überschreitung der ${fmt(ph.tradeRiskPct, 1)}-%-Regel, dann ist die Challenge vorbei.`); }
+  }
+  if (msgs.length) { S.settings.propNotices = [...(S.settings.propNotices || []), ...msgs].slice(-10); save(); }
+}
+function propRiskInfo(ph) {
+  if (!ph.accountId || !(ph.tradeRiskPct > 0)) return '';
+  const lim = (+ph.size || 0) * ph.tradeRiskPct / 100; const l = S.trades.filter(t => t.accountId === ph.accountId);
+  const worst = l.length ? Math.min(...l.map(net)) : 0; const bad = l.filter(t => net(t) < -lim - 0.005).length;
+  return `<div class="dl"><span>Größter Verlust pro Trade</span><span class="${bad ? 'neg' : ''}">${money(-Math.min(0, worst))} <span class="mut">(Limit ${money(lim)}${bad ? ` · <b class="neg">${bad}×${ph.tradeRiskOut > 0 ? ' von max. ' + ph.tradeRiskOut : ''} überschritten</b>` : ph.tradeRiskOut > 0 ? ` · 0 von max. ${ph.tradeRiskOut}` : ''})</span></span></div>`;
+}
+
 /* ================= Konten & Import ================= */
 const TZ_OPTS = [['nyclose', 'MT5-Standard: UTC+2 / UTC+3 im Sommer (NY-Close)'], ['0', 'UTC+0'], ['1', 'UTC+1'], ['2', 'UTC+2 fest'], ['3', 'UTC+3 fest'], ['local', 'Wie mein PC (Ortszeit)']];
 VIEWS.konten = el => {
@@ -979,7 +1113,7 @@ VIEWS.konten = el => {
   const autoOk = !!window.showDirectoryPicker;
   el.insertAdjacentHTML('beforeend', `<div class="grid g2" style="align-items:start;margin-bottom:16px">
    <div class="card"><h3>${ic('link', 15)} Automatischer Import aus MT5</h3>
-     <div class="row" style="margin-bottom:12px">Status: ${Auto.status === 'aktiv' ? `<b class="pos">● aktiv</b> <span class="mut">${Auto.last ? 'zuletzt geprüft ' + new Date(Auto.last).toLocaleTimeString('de-DE') : ''}</span>` : Auto.status === 'wartet' ? '<b style="color:var(--amber)">● pausiert – einmal klicken zum Fortsetzen</b>' : `<b class="mut">● ${esc(Auto.status)}</b>`}</div>
+     <div class="row" style="margin-bottom:12px">Status: ${Auto.status === 'aktiv' ? `<b class="pos">● aktiv</b> <span class="mut">${Auto.last ? 'zuletzt geprüft ' + new Date(Auto.last).toLocaleTimeString('de-DE') : ''} · Ordner „${esc(Auto.handle?.name || '')}“ · ${!Auto.last ? 'suche EA-Dateien …' : Auto.files.length ? Auto.files.length + ' EA-Datei' + (Auto.files.length > 1 ? 'en' : '') + ' gefunden' : '<b class="neg">keine EA-Datei gefunden – falscher Ordner?</b>'}</span>` : Auto.status === 'wartet' ? '<b style="color:var(--amber)">● pausiert – einmal klicken zum Fortsetzen</b>' : `<b class="mut">● ${esc(Auto.status)}</b>`}</div>
      <div class="row">${Auto.status === 'aktiv' ? `<button class="btn" id="astop">Stoppen</button><button class="btn" id="apick">Anderen Ordner wählen</button>` : Auto.handle ? `<button class="btn pri" id="ares">Auto-Import fortsetzen</button><button class="btn" id="apick">Anderen Ordner wählen</button>` : `<button class="btn pri" id="apick" ${autoOk ? '' : 'disabled'}>MT5-Ordner verbinden</button>`}<button class="btn" id="aea">${ic('dl', 15)} EA herunterladen</button></div>
      ${autoOk ? '' : '<div class="help" style="margin-top:12px;color:var(--red)">Dein Browser kann keine Ordner lesen. Öffne das Journal in Chrome oder Edge.</div>'}
      <div class="help" style="margin-top:14px"><b style="color:var(--text)">Einrichtung (einmalig):</b><ol style="margin:8px 0 0;padding-left:18px;line-height:1.8">
@@ -1307,14 +1441,14 @@ async function importWizard(file, targetAcc) {
 function finishImport(fname, target, rows, info, tz) {
   let a = target && target !== '__new' ? acc(target) : null; const login = info?.login || rows[0]?.login;
   if (!a && login) a = S.accounts.find(x => String(x.login) === String(login));
-  if (!a) { a = newAccount({ name: ((info?.broker || 'Konto') + ' ' + (login || '')).trim(), login: login || '', broker: info?.broker || '', startBalance: info?.deposits || 0, tz: tz || 'local' }); S.accounts.push(a); }
+  if (!a) { a = newAccount({ name: ((info?.broker || 'Konto') + ' ' + (login || '')).trim(), login: login || '', broker: info?.broker || '', startBalance: info?.deposits || 0, tz: tz || 'local' }); S.accounts.push(a); autoChallenge(a); }
   else if (!+a.startBalance && info?.deposits) a.startBalance = info.deposits;
   const r = mergeRows(a.id, rows); computeBalances(); save(); route();
   modal(`<h2>Import abgeschlossen</h2><div class="dl"><span>${esc(fname)} → ${esc(a.name)}</span><span><b class="pos">${r.added} neu</b> · ${r.updated} aktualisiert</span></div><div class="help" style="margin-top:12px">Beim ersten Import: unter „Bearbeiten“ Name und Startkapital des Kontos prüfen. Davon hängen Kontostand und %-Werte ab.</div><div class="row" style="justify-content:flex-end;margin-top:14px"><button class="btn pri" onclick="closeModal()">OK</button></div>`);
 }
 
 /* ================= Self-update ================= */
-const APP_VERSION = '1.3.0';
+const APP_VERSION = '1.6.1';
 const verCmp = (a, b) => { const x = String(a).split('.').map(Number), y = String(b).split('.').map(Number); for (let i = 0; i < 3; i++) { if ((x[i] || 0) !== (y[i] || 0)) return (x[i] || 0) - (y[i] || 0); } return 0; };
 const Upd = {
   info: null, busy: false,
@@ -1348,10 +1482,14 @@ const Upd = {
       if (window.showDirectoryPicker) {
       dir = await DB.get('kv', 'appDir');
       if (dir && (await dir.requestPermission({ mode: 'readwrite' })) !== 'granted') dir = null;
-      if (!dir || !(await dir.getFileHandle(fname).then(() => true, () => false))) {
+      // the chosen folder must contain the file that is running right now (same version)
+      const isRunning = async d => { try { const t = await (await (await d.getFileHandle(fname)).getFile()).text(); const m = t.match(/APP_VERSION = '([\d.]+)'/); return !!m && m[1] === APP_VERSION; } catch (e) { return false; } };
+      if (dir && !(await isRunning(dir))) { dir = null; await DB.del('kv', 'appDir'); }
+      if (!dir) {
         await new Promise(res => { const m = modal(`<h2>Einmalig: Journal-Ordner freigeben</h2><p>Damit sich das Journal selbst aktualisieren kann, wähle im nächsten Fenster den Ordner, in dem <b>${esc(fname)}</b> liegt, und erlaube den Zugriff.</p><p class="mut">Das musst du nur beim ersten Update machen. Backups landen dort im Unterordner <code>Backups</code>.</p><div class="row" style="justify-content:flex-end"><button class="btn pri" id="dok">Ordner wählen</button></div>`); $('#dok', m).onclick = () => { closeModal(); res(); }; });
         dir = await window.showDirectoryPicker({ mode: 'readwrite', id: 'tjapp' });
-        if (!(await dir.getFileHandle(fname).then(() => true, () => false))) throw new Error(`In diesem Ordner liegt keine „${fname}“. Bitte den Ordner wählen, aus dem du das Journal geöffnet hast.`);
+        if (!(await dir.getFileHandle(fname).then(() => true, () => false))) throw new Error(`In diesem Ordner liegt keine „${fname}“. Bitte den Ordner wählen, aus dem du das Journal startest (z. B. Dokumente → TradeJournal).`);
+        if (!(await isRunning(dir))) throw new Error(`Die „${fname}“ in diesem Ordner ist nicht die Version, die gerade läuft (${APP_VERSION}). Wahrscheinlich ein Kopie- oder Update-Ordner. Bitte den Ordner wählen, aus dem du das Journal startest (z. B. Dokumente → TradeJournal).`);
         await DB.put('kv', 'appDir', dir);
       }
       }
@@ -1471,6 +1609,7 @@ async function aiSend(text) {
     else msg.content = '⚠️ ' + (e.message === 'Failed to fetch' ? ((s.aiProvider || 'claude') === 'claude' ? 'Keine Verbindung zu Claude. Internet prüfen.' : 'Ollama nicht erreichbar. Läuft Ollama, und ist OLLAMA_ORIGINS=* gesetzt (siehe Hilfe)?') : e.message);
   }
   aiBusy = false; aiAbort = null; S.aiHistory = aiMsgs.slice(-30); save(); renderChat();
+  if ((S.settings.aiSpeak || S.settings.aiTalk) && window.speechSynthesis && msg.content && !msg.content.startsWith('⚠️')) Voice.speak(msg.content);
 }
 async function readStream(r, onLine) { const rd = r.body.getReader(); const dec = new TextDecoder(); let buf = ''; for (; ;) { const { done, value } = await rd.read(); if (done) break; buf += dec.decode(value, { stream: true }); let i; while ((i = buf.indexOf('\n')) >= 0) { const l = buf.slice(0, i).trim(); buf = buf.slice(i + 1); if (l) onLine(l); } } if (buf.trim()) onLine(buf.trim()); }
 function renderLast() { const b = $$('#aichat .msg.ai'); const el = b[b.length - 1]; if (el) { el.innerHTML = mdLite(aiMsgs[aiMsgs.length - 1].content) || '<span class="mut">denkt nach …</span>'; const c = $('#aichat'); c.scrollTop = c.scrollHeight; } }
@@ -1488,7 +1627,7 @@ VIEWS.coach = el => {
    <div class="card" style="display:flex;flex-direction:column;height:calc(100vh - 170px);min-height:480px">
      <div id="aichat" style="flex:1;overflow:auto;padding-right:6px"></div>
      <div class="row" style="margin:10px 0">${AI_PROMPTS.map(([k]) => `<button class="chip" data-p="${esc(k)}">${esc(k)}</button>`).join('')}</div>
-     <div class="row" style="flex-wrap:nowrap;align-items:flex-end"><textarea id="aiin" placeholder="z. B. Warum verliere ich freitags?  (Enter = senden, Shift+Enter = neue Zeile)" style="min-height:52px;height:52px"></textarea><button class="btn pri" id="aisend">Senden</button></div>
+     <div class="row" style="flex-wrap:nowrap;align-items:flex-end"><button class="btn ic" id="aimic" title="Sprechen" style="height:52px;width:52px;justify-content:center">${ic('mic', 20)}</button><textarea id="aiin" placeholder="Tippen oder aufs Mikrofon klicken und sprechen …  (Enter = senden)" style="min-height:52px;height:52px"></textarea><button class="btn" id="aistop" title="Vorlesen stoppen" style="display:none;height:52px">${ic('x', 16)} Stopp</button><button class="btn pri" id="aisend" style="height:52px">Senden</button></div>
    </div>
    <div class="card"><h3>Einstellungen</h3>
      <label class="f">KI-Anbieter</label><div class="seg" id="aiprov"><button data-v="claude" class="${prov === 'claude' ? 'on' : ''}">Claude (Internet)</button><button data-v="ollama" class="${prov === 'ollama' ? 'on' : ''}">Lokal (Ollama)</button></div>
@@ -1497,8 +1636,21 @@ VIEWS.coach = el => {
        <div class="help" style="margin-top:12px">Schlüssel bekommst du unter <code>console.anthropic.com</code> → API Keys (Guthaben aufladen, z. B. 5 $). Eine Frage kostet je nach Modell und Datenmenge meist wenige Cent.<br><br><b style="color:var(--text)">Datenschutz:</b> Für die Antwort werden eine Zusammenfassung deiner Statistiken und deine letzten 70 Trades inkl. Notizen an Anthropic gesendet. Der Schlüssel bleibt nur auf deinem PC und landet nicht im Backup.</div>`
       : `<label class="f" style="margin-top:12px">Ollama-Adresse</label><input type="text" id="aiurl" value="${esc(s.aiUrl || 'http://localhost:11434')}"><label class="f" style="margin-top:10px">Modell</label><input type="text" id="ailm" value="${esc(s.aiLocalModel || 'llama3.1')}">
        <div class="help" style="margin-top:12px">Kostenlos und komplett offline – deine Daten verlassen den PC nicht. Braucht einen kräftigen PC (16 GB RAM empfohlen); Antworten sind schwächer als bei Claude.<br><br>Einrichtung: <code>ollama.com</code> installieren, in der Eingabeaufforderung <code>ollama pull llama3.1</code>, dann einmal <code>setx OLLAMA_ORIGINS *</code> und Ollama neu starten.</div>`}
+     <hr class="s"><div class="sub" style="margin-top:0">Sprache</div>
+     <label class="row" style="gap:8px;margin:6px 0"><input type="checkbox" id="aispk" ${s.aiSpeak ? 'checked' : ''}> Antworten vorlesen</label>
+     <label class="row" style="gap:8px;margin:6px 0"><input type="checkbox" id="aitalk" ${s.aiTalk ? 'checked' : ''}> Gesprächsmodus <span class="mut">(nach dem Vorlesen automatisch wieder zuhören)</span></label>
+     <label class="f" style="margin-top:8px">Stimme</label><select id="aivoice">${(window.speechSynthesis ? speechSynthesis.getVoices().filter(v => /^de/i.test(v.lang)) : []).map(v => `<option ${Voice.voice()?.name === v.name ? 'selected' : ''}>${esc(v.name)}</option>`).join('') || '<option>Standard</option>'}</select>
+     <label class="f" style="margin-top:8px">Tempo: <b id="airt">${fmt(s.aiRate || 1.05, 2)}</b></label><input type="range" class="slider" id="airate" min="0.7" max="1.6" step="0.05" value="${s.aiRate || 1.05}">
+     <div class="row" style="margin-top:8px"><button class="btn sm" id="aitest">Stimme testen</button></div>
+     <div class="fh" style="margin-top:8px">Kostenlos über Edge. Am natürlichsten klingen die Stimmen mit „Natural“ im Namen (z. B. Katja oder Conrad). Beim ersten Mal fragt das Fenster nach dem Mikrofon – „Zulassen“ wählen.</div>
    </div></div>`);
-  renderChat();
+  renderChat(); Voice.updBtn();
+  $('#aimic').onclick = () => Voice.listen(); $('#aistop').onclick = () => Voice.stop();
+  $('#aispk').onchange = e => { s.aiSpeak = e.target.checked; if (!s.aiSpeak) Voice.stop(); save(); };
+  $('#aitalk').onchange = e => { s.aiTalk = e.target.checked; save(); if (s.aiTalk) toast('Gesprächsmodus an: Mikrofon klicken und losreden.'); };
+  $('#aivoice').onchange = e => { s.aiVoice = e.target.value; save(); };
+  $('#airate').oninput = e => { s.aiRate = +e.target.value; $('#airt').textContent = fmt(s.aiRate, 2); save(); };
+  $('#aitest').onclick = () => Voice.speak('Hallo Paul. Ich bin dein Trading-Coach. Frag mich zum Beispiel, was dich am meisten Geld kostet.');
   const inp = $('#aiin'); inp.onkeydown = e => { if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); const v = inp.value; inp.value = ''; aiSend(v); } };
   $('#aisend').onclick = () => { if (aiBusy) { aiAbort?.abort(); return; } const v = inp.value; inp.value = ''; aiSend(v); };
   $$('[data-p]', el).forEach(b => b.onclick = () => aiSend(AI_PROMPTS.find(p => p[0] === b.dataset.p)[1]));
@@ -1508,7 +1660,34 @@ VIEWS.coach = el => {
   bind('aikey', 'aiKey'); bind('aimod', 'aiModel'); bind('aiurl', 'aiUrl'); bind('ailm', 'aiLocalModel');
 };
 
-const EA_SOURCE = "//+------------------------------------------------------------------+\n//| TradeJournal_Export.mq5                                          |\n//| Schreibt jeden geschlossenen Trade inkl. URSPR\u00dcNGLICHEM Stop-Loss |\n//| als CSV in den gemeinsamen MT5-Ordner (Common\\Files\\TradeJournal).|\n//| Das TradeJournal liest den Ordner automatisch alle 5 Sek. ein.    |\n//| Der EA handelt NICHT \u2013 er liest nur und schreibt die Datei.       |\n//+------------------------------------------------------------------+\n#property copyright   \"TradeJournal\"\n#property version     \"1.00\"\n#property description \"Export geschlossener Trades f\u00fcr das TradeJournal (nur lesen, kein Handel).\"\n\ninput int InpHistoryDays = 365; // Beim Start exportieren: Historie der letzten X Tage (0 = aus)\n\nstring   g_file, g_cache;\nulong    g_pos[];   // offene Positionen\ndouble   g_sl[];    // erster gesehener Stop-Loss je Position\n\n//--- Hilfsfunktionen ------------------------------------------------\nint FindPos(ulong id){ for(int i=0;i<ArraySize(g_pos);i++) if(g_pos[i]==id) return i; return -1; }\n\nvoid CacheSet(ulong id,double sl)\n{\n   if(sl<=0) return;\n   int i=FindPos(id);\n   if(i>=0) return;                       // nur den ERSTEN Stop merken\n   int n=ArraySize(g_pos); ArrayResize(g_pos,n+1); ArrayResize(g_sl,n+1);\n   g_pos[n]=id; g_sl[n]=sl; SaveCache();\n}\ndouble CacheGet(ulong id){ int i=FindPos(id); return i>=0 ? g_sl[i] : 0.0; }\n\nvoid SaveCache()\n{\n   int h=FileOpen(g_cache,FILE_WRITE|FILE_TXT|FILE_ANSI|FILE_COMMON);\n   if(h==INVALID_HANDLE) return;\n   int start=MathMax(0,ArraySize(g_pos)-2000);     // Cache begrenzen\n   for(int i=start;i<ArraySize(g_pos);i++) FileWriteString(h,(string)g_pos[i]+\";\"+DoubleToString(g_sl[i],8)+\"\\r\\n\");\n   FileClose(h);\n}\nvoid LoadCache()\n{\n   ArrayResize(g_pos,0); ArrayResize(g_sl,0);\n   if(!FileIsExist(g_cache,FILE_COMMON)) return;\n   int h=FileOpen(g_cache,FILE_READ|FILE_TXT|FILE_ANSI|FILE_COMMON);\n   if(h==INVALID_HANDLE) return;\n   while(!FileIsEnding(h))\n   {\n      string ln=FileReadString(h); string p[];\n      if(StringSplit(ln,';',p)==2){ int n=ArraySize(g_pos); ArrayResize(g_pos,n+1); ArrayResize(g_sl,n+1); g_pos[n]=(ulong)StringToInteger(p[0]); g_sl[n]=StringToDouble(p[1]); }\n   }\n   FileClose(h);\n}\n\nstring Header(){ return \"ticket;symbol;type;volume;open_time;open_price;close_time;close_price;sl_initial;sl;tp;commission;swap;profit;login;server;company;magic;comment\"; }\n\nvoid WriteLine(string line,bool truncate=false)\n{\n   int flags=FILE_TXT|FILE_ANSI|FILE_COMMON|FILE_SHARE_READ|FILE_WRITE;\n   if(!truncate) flags|=FILE_READ;\n   int h=FileOpen(g_file,flags);\n   if(h==INVALID_HANDLE){ Print(\"TradeJournal: Datei konnte nicht ge\u00f6ffnet werden: \",GetLastError()); return; }\n   if(truncate) FileWriteString(h,Header()+\"\\r\\n\");\n   else FileSeek(h,0,SEEK_END);\n   if(line!=\"\") FileWriteString(h,line+\"\\r\\n\");\n   FileClose(h);\n}\n\n//--- Eine geschlossene Position als CSV-Zeile aufbauen ---------------\nstring BuildRow(ulong posId)\n{\n   if(!HistorySelectByPosition(posId)) return \"\";\n   int n=HistoryDealsTotal(); if(n<2) return \"\";\n   string sym=\"\"; long type=-1; double volIn=0, priceIn=0, volOut=0, priceOut=0, comm=0, swap=0, prof=0, slLast=0, tpLast=0;\n   datetime tIn=0, tOut=0; ulong orderIn=0; long magic=0; string cmt=\"\";\n   for(int i=0;i<n;i++)\n   {\n      ulong d=HistoryDealGetTicket(i);\n      long entry=HistoryDealGetInteger(d,DEAL_ENTRY);\n      long dt=HistoryDealGetInteger(d,DEAL_TYPE);\n      if(dt!=DEAL_TYPE_BUY && dt!=DEAL_TYPE_SELL) continue;\n      double v=HistoryDealGetDouble(d,DEAL_VOLUME), p=HistoryDealGetDouble(d,DEAL_PRICE);\n      comm+=HistoryDealGetDouble(d,DEAL_COMMISSION)+HistoryDealGetDouble(d,DEAL_FEE);\n      swap+=HistoryDealGetDouble(d,DEAL_SWAP); prof+=HistoryDealGetDouble(d,DEAL_PROFIT);\n      if(entry==DEAL_ENTRY_IN)\n      {\n         if(tIn==0){ tIn=(datetime)HistoryDealGetInteger(d,DEAL_TIME); sym=HistoryDealGetString(d,DEAL_SYMBOL); type=dt; orderIn=HistoryDealGetInteger(d,DEAL_ORDER); magic=HistoryDealGetInteger(d,DEAL_MAGIC); cmt=HistoryDealGetString(d,DEAL_COMMENT); }\n         priceIn=(priceIn*volIn+p*v)/(volIn+v); volIn+=v;\n      }\n      else if(entry==DEAL_ENTRY_OUT || entry==DEAL_ENTRY_OUT_BY || entry==DEAL_ENTRY_INOUT)\n      {\n         priceOut=(priceOut*volOut+p*v)/(volOut+v); volOut+=v;\n         tOut=(datetime)HistoryDealGetInteger(d,DEAL_TIME);\n         slLast=HistoryDealGetDouble(d,DEAL_SL); tpLast=HistoryDealGetDouble(d,DEAL_TP);\n      }\n   }\n   if(tIn==0 || tOut==0) return \"\";\n   // urspr\u00fcnglicher SL: 1) SL der Einstiegs-Order  2) erster vom EA gesehener SL  3) letzter SL\n   double slInit=0;\n   if(orderIn>0 && HistoryOrderSelect(orderIn)) slInit=HistoryOrderGetDouble(orderIn,ORDER_SL);\n   if(slInit<=0) slInit=CacheGet(posId);\n   int dg=(int)SymbolInfoInteger(sym,SYMBOL_DIGITS); if(dg<=0) dg=5;\n   string s=(string)posId+\";\"+sym+\";\"+(type==DEAL_TYPE_BUY?\"buy\":\"sell\")+\";\"+DoubleToString(volIn,2)+\";\"+\n            TimeToString(tIn,TIME_DATE|TIME_SECONDS)+\";\"+DoubleToString(priceIn,dg)+\";\"+\n            TimeToString(tOut,TIME_DATE|TIME_SECONDS)+\";\"+DoubleToString(priceOut,dg)+\";\"+\n            (slInit>0?DoubleToString(slInit,dg):\"\")+\";\"+(slLast>0?DoubleToString(slLast,dg):\"\")+\";\"+(tpLast>0?DoubleToString(tpLast,dg):\"\")+\";\"+\n            DoubleToString(comm,2)+\";\"+DoubleToString(swap,2)+\";\"+DoubleToString(prof,2)+\";\"+\n            (string)AccountInfoInteger(ACCOUNT_LOGIN)+\";\"+AccountInfoString(ACCOUNT_SERVER)+\";\"+AccountInfoString(ACCOUNT_COMPANY)+\";\"+(string)magic+\";\"+cmt;\n   StringReplace(s,\"\\r\",\"\"); StringReplace(s,\"\\n\",\" \");\n   return s;\n}\n\nvoid ExportHistory(datetime from)\n{\n   if(!HistorySelect(from,TimeCurrent()+86400)) return;\n   ulong ids[]; int n=HistoryDealsTotal();\n   for(int i=0;i<n;i++)\n   {\n      ulong d=HistoryDealGetTicket(i);\n      long e=HistoryDealGetInteger(d,DEAL_ENTRY);\n      if(e!=DEAL_ENTRY_OUT && e!=DEAL_ENTRY_OUT_BY && e!=DEAL_ENTRY_INOUT) continue;\n      ulong pid=HistoryDealGetInteger(d,DEAL_POSITION_ID);\n      bool dup=false; for(int k=0;k<ArraySize(ids);k++) if(ids[k]==pid){ dup=true; break; }\n      if(!dup && !PositionSelectByTicket(pid)){ int m=ArraySize(ids); ArrayResize(ids,m+1); ids[m]=pid; }\n   }\n   WriteLine(\"\",true);                         // Datei neu mit Kopfzeile\n   int cnt=0;\n   for(int k=0;k<ArraySize(ids);k++){ string r=BuildRow(ids[k]); if(r!=\"\"){ WriteLine(r); cnt++; } }\n   Print(\"TradeJournal: \",cnt,\" Trades exportiert nach Common\\\\Files\\\\\",g_file);\n}\n\nvoid ScanOpen()\n{\n   for(int i=PositionsTotal()-1;i>=0;i--)\n   {\n      ulong t=PositionGetTicket(i);\n      if(t>0) CacheSet((ulong)PositionGetInteger(POSITION_IDENTIFIER),PositionGetDouble(POSITION_SL));\n   }\n}\n\n//--- Events ---------------------------------------------------------\nint OnInit()\n{\n   long login=AccountInfoInteger(ACCOUNT_LOGIN);\n   g_file =\"TradeJournal\\\\trades_\"+(string)login+\".csv\";\n   g_cache=\"TradeJournal\\\\slcache_\"+(string)login+\".txt\";\n   FolderCreate(\"TradeJournal\",FILE_COMMON);\n   LoadCache();\n   if(InpHistoryDays>0) ExportHistory(TimeCurrent()-(datetime)InpHistoryDays*86400);\n   else if(!FileIsExist(g_file,FILE_COMMON)) WriteLine(\"\",true);\n   ScanOpen();\n   EventSetTimer(1);\n   Comment(\"TradeJournal-Export aktiv \u00b7 Konto \",login);\n   return INIT_SUCCEEDED;\n}\nvoid OnDeinit(const int reason){ EventKillTimer(); Comment(\"\"); }\nvoid OnTimer(){ ScanOpen(); }\nvoid OnTick(){}\n\nvoid OnTradeTransaction(const MqlTradeTransaction &trans,const MqlTradeRequest &req,const MqlTradeResult &res)\n{\n   if(trans.type==TRADE_TRANSACTION_POSITION || trans.type==TRADE_TRANSACTION_REQUEST) { ScanOpen(); return; }\n   if(trans.type!=TRADE_TRANSACTION_DEAL_ADD) return;\n   ScanOpen();\n   if(!HistoryDealSelect(trans.deal)) return;\n   long e=HistoryDealGetInteger(trans.deal,DEAL_ENTRY);\n   if(e!=DEAL_ENTRY_OUT && e!=DEAL_ENTRY_OUT_BY && e!=DEAL_ENTRY_INOUT) return;\n   ulong pid=HistoryDealGetInteger(trans.deal,DEAL_POSITION_ID);\n   if(PositionSelectByTicket(pid)) return;      // Teil-Schlie\u00dfung: erst schreiben, wenn komplett zu\n   string r=BuildRow(pid);\n   if(r!=\"\"){ WriteLine(r); Print(\"TradeJournal: Trade \",pid,\" exportiert\"); }\n}\n//+------------------------------------------------------------------+\n";
+/* --- Sprache: Spracheingabe + Vorlesen (Edge/Chrome, kostenlos) --- */
+const Voice = {
+  rec: null, listening: false,
+  ok() { return !!(window.SpeechRecognition || window.webkitSpeechRecognition); },
+  voice() { const vs = speechSynthesis.getVoices().filter(v => /^de/i.test(v.lang)); const pref = S.settings.aiVoice; return vs.find(v => v.name === pref) || vs.find(v => /natural/i.test(v.name)) || vs.find(v => /online/i.test(v.name)) || vs[0]; },
+  plain(t) { return t.replace(/```[\s\S]*?```/g, '').replace(/^\s*\|.*$/gm, '').replace(/[#*_`>|]/g, '').replace(/^\s*[-•]\s+/gm, '').replace(/−/g, 'minus ').replace(/(\d)\.(\d)/g, '$1,$2').replace(/\bR\b/g, 'R').replace(/\n{2,}/g, '. ').replace(/\n/g, ', ').replace(/\s+/g, ' ').trim(); },
+  speak(text) {
+    speechSynthesis.cancel(); const v = this.voice(); const parts = this.plain(text).match(/[^.!?]+[.!?]*/g) || [];
+    parts.forEach((p, i) => { const u = new SpeechSynthesisUtterance(p.trim()); if (v) u.voice = v; u.lang = v?.lang || 'de-DE'; u.rate = S.settings.aiRate || 1.05; if (i === parts.length - 1) u.onend = () => { this.updBtn(); if (S.settings.aiTalk) setTimeout(() => this.listen(), 300); }; speechSynthesis.speak(u); });
+    this.updBtn();
+  },
+  stop() { speechSynthesis.cancel(); this.updBtn(); },
+  listen() {
+    if (!this.ok()) { toast('Spracheingabe braucht Edge oder Chrome.'); return; }
+    if (this.listening) { this.rec?.stop(); return; }
+    speechSynthesis.cancel();
+    const R = window.SpeechRecognition || window.webkitSpeechRecognition; const r = this.rec = new R(); r.lang = 'de-DE'; r.interimResults = true; r.continuous = false;
+    const inp = $('#aiin'); let final = '';
+    r.onresult = e => { let interim = ''; for (let i = e.resultIndex; i < e.results.length; i++) { if (e.results[i].isFinal) final += e.results[i][0].transcript; else interim += e.results[i][0].transcript; } if (inp) inp.value = final + interim; };
+    r.onerror = e => { if (e.error === 'not-allowed') toast('Mikrofon nicht erlaubt – oben im Fenster auf das Mikrofon-Symbol klicken und zulassen.', 5000); else if (e.error !== 'no-speech' && e.error !== 'aborted') toast('Spracheingabe: ' + e.error); };
+    r.onend = () => { this.listening = false; this.updBtn(); const t = (final || '').trim(); if (t && inp) { inp.value = ''; aiSend(t); } };
+    this.listening = true; this.updBtn(); r.start();
+  },
+  updBtn() { const m = $('#aimic'); if (m) { m.classList.toggle('pri', this.listening); m.title = this.listening ? 'Zuhören … (klicken zum Beenden)' : 'Sprechen'; } const s = $('#aistop'); if (s) s.style.display = speechSynthesis.speaking ? '' : 'none'; },
+};
+if (window.speechSynthesis) speechSynthesis.onvoiceschanged = () => { if (location.hash.startsWith('#/coach')) { const sel = $('#aivoice'); if (sel && sel.options.length <= 1) route(); } };
+
+const EA_SOURCE = "//+------------------------------------------------------------------+\n//| TradeJournal_Export.mq5                                          |\n//| Schreibt jeden geschlossenen Trade inkl. URSPR\u00dcNGLICHEM Stop-Loss |\n//| als CSV in den gemeinsamen MT5-Ordner (Common\\Files\\TradeJournal).|\n//| Das TradeJournal liest den Ordner automatisch alle 5 Sek. ein.    |\n//| Der EA handelt NICHT \u2013 er liest nur und schreibt die Datei.       |\n//+------------------------------------------------------------------+\n#property copyright   \"TradeJournal\"\n#property version     \"1.10\"\n#property description \"Export geschlossener Trades f\u00fcr das TradeJournal (nur lesen, kein Handel).\"\n\ninput int  InpHistoryDays = 365;          // Beim Start exportieren: Historie der letzten X Tage (0 = aus)\ninput bool InpShotClose   = true;         // Screenshot beim Schlie\u00dfen eines Trades (TP, SL, manuell)\ninput bool InpShotOpen    = false;        // Screenshot auch beim Er\u00f6ffnen\ninput ENUM_TIMEFRAMES InpShotTF = PERIOD_M5; // Zeiteinheit, falls kein Chart des Symbols offen ist\ninput int  InpShotW       = 1600;         // Screenshot-Breite (Pixel)\ninput int  InpShotH       = 900;          // Screenshot-H\u00f6he (Pixel)\n\nstring   g_file, g_cache;\nbool     g_ready = false;\n// Screenshot-Warteschlange\nulong    q_pos[]; int q_kind[]; datetime q_due[]; long q_chart[]; bool q_temp[];\nulong    g_pos[];   // offene Positionen\ndouble   g_sl[];    // erster gesehener Stop-Loss je Position\n\n//--- Hilfsfunktionen ------------------------------------------------\nint FindPos(ulong id){ for(int i=0;i<ArraySize(g_pos);i++) if(g_pos[i]==id) return i; return -1; }\n\nvoid CacheSet(ulong id,double sl)\n{\n   if(sl<=0) return;\n   int i=FindPos(id);\n   if(i>=0) return;                       // nur den ERSTEN Stop merken\n   int n=ArraySize(g_pos); ArrayResize(g_pos,n+1); ArrayResize(g_sl,n+1);\n   g_pos[n]=id; g_sl[n]=sl; SaveCache();\n}\ndouble CacheGet(ulong id){ int i=FindPos(id); return i>=0 ? g_sl[i] : 0.0; }\n\nvoid SaveCache()\n{\n   int h=FileOpen(g_cache,FILE_WRITE|FILE_TXT|FILE_ANSI|FILE_COMMON);\n   if(h==INVALID_HANDLE) return;\n   int start=MathMax(0,ArraySize(g_pos)-2000);     // Cache begrenzen\n   for(int i=start;i<ArraySize(g_pos);i++) FileWriteString(h,(string)g_pos[i]+\";\"+DoubleToString(g_sl[i],8)+\"\\r\\n\");\n   FileClose(h);\n}\nvoid LoadCache()\n{\n   ArrayResize(g_pos,0); ArrayResize(g_sl,0);\n   if(!FileIsExist(g_cache,FILE_COMMON)) return;\n   int h=FileOpen(g_cache,FILE_READ|FILE_TXT|FILE_ANSI|FILE_COMMON);\n   if(h==INVALID_HANDLE) return;\n   while(!FileIsEnding(h))\n   {\n      string ln=FileReadString(h); string p[];\n      if(StringSplit(ln,';',p)==2){ int n=ArraySize(g_pos); ArrayResize(g_pos,n+1); ArrayResize(g_sl,n+1); g_pos[n]=(ulong)StringToInteger(p[0]); g_sl[n]=StringToDouble(p[1]); }\n   }\n   FileClose(h);\n}\n\nstring Header(){ return \"ticket;symbol;type;volume;open_time;open_price;close_time;close_price;sl_initial;sl;tp;commission;swap;profit;login;server;company;magic;comment\"; }\n\nvoid WriteLine(string line,bool truncate=false)\n{\n   int flags=FILE_TXT|FILE_ANSI|FILE_COMMON|FILE_SHARE_READ|FILE_WRITE;\n   if(!truncate) flags|=FILE_READ;\n   int h=FileOpen(g_file,flags);\n   if(h==INVALID_HANDLE){ Print(\"TradeJournal: Datei konnte nicht ge\u00f6ffnet werden: \",GetLastError()); return; }\n   if(truncate) FileWriteString(h,Header()+\"\\r\\n\");\n   else FileSeek(h,0,SEEK_END);\n   if(line!=\"\") FileWriteString(h,line+\"\\r\\n\");\n   FileClose(h);\n}\n\n//--- Eine geschlossene Position als CSV-Zeile aufbauen ---------------\nstring BuildRow(ulong posId)\n{\n   if(!HistorySelectByPosition(posId)) return \"\";\n   int n=HistoryDealsTotal(); if(n<2) return \"\";\n   string sym=\"\"; long type=-1; double volIn=0, priceIn=0, volOut=0, priceOut=0, comm=0, swap=0, prof=0, slLast=0, tpLast=0;\n   datetime tIn=0, tOut=0; ulong orderIn=0; long magic=0; string cmt=\"\";\n   for(int i=0;i<n;i++)\n   {\n      ulong d=HistoryDealGetTicket(i);\n      long entry=HistoryDealGetInteger(d,DEAL_ENTRY);\n      long dt=HistoryDealGetInteger(d,DEAL_TYPE);\n      if(dt!=DEAL_TYPE_BUY && dt!=DEAL_TYPE_SELL) continue;\n      double v=HistoryDealGetDouble(d,DEAL_VOLUME), p=HistoryDealGetDouble(d,DEAL_PRICE);\n      comm+=HistoryDealGetDouble(d,DEAL_COMMISSION)+HistoryDealGetDouble(d,DEAL_FEE);\n      swap+=HistoryDealGetDouble(d,DEAL_SWAP); prof+=HistoryDealGetDouble(d,DEAL_PROFIT);\n      if(entry==DEAL_ENTRY_IN)\n      {\n         if(tIn==0){ tIn=(datetime)HistoryDealGetInteger(d,DEAL_TIME); sym=HistoryDealGetString(d,DEAL_SYMBOL); type=dt; orderIn=HistoryDealGetInteger(d,DEAL_ORDER); magic=HistoryDealGetInteger(d,DEAL_MAGIC); cmt=HistoryDealGetString(d,DEAL_COMMENT); }\n         priceIn=(priceIn*volIn+p*v)/(volIn+v); volIn+=v;\n      }\n      else if(entry==DEAL_ENTRY_OUT || entry==DEAL_ENTRY_OUT_BY || entry==DEAL_ENTRY_INOUT)\n      {\n         priceOut=(priceOut*volOut+p*v)/(volOut+v); volOut+=v;\n         tOut=(datetime)HistoryDealGetInteger(d,DEAL_TIME);\n         slLast=HistoryDealGetDouble(d,DEAL_SL); tpLast=HistoryDealGetDouble(d,DEAL_TP);\n      }\n   }\n   if(tIn==0 || tOut==0) return \"\";\n   // urspr\u00fcnglicher SL: 1) SL der Einstiegs-Order  2) erster vom EA gesehener SL  3) letzter SL\n   double slInit=0;\n   if(orderIn>0 && HistoryOrderSelect(orderIn)) slInit=HistoryOrderGetDouble(orderIn,ORDER_SL);\n   if(slInit<=0) slInit=CacheGet(posId);\n   int dg=(int)SymbolInfoInteger(sym,SYMBOL_DIGITS); if(dg<=0) dg=5;\n   string s=(string)posId+\";\"+sym+\";\"+(type==DEAL_TYPE_BUY?\"buy\":\"sell\")+\";\"+DoubleToString(volIn,2)+\";\"+\n            TimeToString(tIn,TIME_DATE|TIME_SECONDS)+\";\"+DoubleToString(priceIn,dg)+\";\"+\n            TimeToString(tOut,TIME_DATE|TIME_SECONDS)+\";\"+DoubleToString(priceOut,dg)+\";\"+\n            (slInit>0?DoubleToString(slInit,dg):\"\")+\";\"+(slLast>0?DoubleToString(slLast,dg):\"\")+\";\"+(tpLast>0?DoubleToString(tpLast,dg):\"\")+\";\"+\n            DoubleToString(comm,2)+\";\"+DoubleToString(swap,2)+\";\"+DoubleToString(prof,2)+\";\"+\n            (string)AccountInfoInteger(ACCOUNT_LOGIN)+\";\"+AccountInfoString(ACCOUNT_SERVER)+\";\"+AccountInfoString(ACCOUNT_COMPANY)+\";\"+(string)magic+\";\"+cmt;\n   StringReplace(s,\"\\r\",\"\"); StringReplace(s,\"\\n\",\" \");\n   return s;\n}\n\nvoid ExportHistory(datetime from)\n{\n   if(!HistorySelect(from,TimeCurrent()+86400)) return;\n   ulong ids[]; int n=HistoryDealsTotal();\n   for(int i=0;i<n;i++)\n   {\n      ulong d=HistoryDealGetTicket(i);\n      long e=HistoryDealGetInteger(d,DEAL_ENTRY);\n      if(e!=DEAL_ENTRY_OUT && e!=DEAL_ENTRY_OUT_BY && e!=DEAL_ENTRY_INOUT) continue;\n      ulong pid=HistoryDealGetInteger(d,DEAL_POSITION_ID);\n      bool dup=false; for(int k=0;k<ArraySize(ids);k++) if(ids[k]==pid){ dup=true; break; }\n      if(!dup && !PositionSelectByTicket(pid)){ int m=ArraySize(ids); ArrayResize(ids,m+1); ids[m]=pid; }\n   }\n   WriteLine(\"\",true);                         // Datei neu mit Kopfzeile\n   int cnt=0;\n   for(int k=0;k<ArraySize(ids);k++){ string r=BuildRow(ids[k]); if(r!=\"\"){ WriteLine(r); cnt++; } }\n   Print(\"TradeJournal: \",cnt,\" Trades exportiert nach Common\\\\Files\\\\\",g_file);\n}\n\nvoid ScanOpen()\n{\n   for(int i=PositionsTotal()-1;i>=0;i--)\n   {\n      ulong t=PositionGetTicket(i);\n      if(t>0) CacheSet((ulong)PositionGetInteger(POSITION_IDENTIFIER),PositionGetDouble(POSITION_SL));\n   }\n}\n\n\n//--- Screenshots ----------------------------------------------------\nvoid QueueShot(ulong pid,int kind,int delaySec)\n{\n   if(kind==1 && !InpShotClose) return; if(kind==0 && !InpShotOpen) return;\n   for(int i=0;i<ArraySize(q_pos);i++) if(q_pos[i]==pid && q_kind[i]==kind) return;\n   int n=ArraySize(q_pos); ArrayResize(q_pos,n+1); ArrayResize(q_kind,n+1); ArrayResize(q_due,n+1); ArrayResize(q_chart,n+1); ArrayResize(q_temp,n+1);\n   q_pos[n]=pid; q_kind[n]=kind; q_due[n]=TimeLocal()+delaySec; q_chart[n]=0; q_temp[n]=false;\n}\nvoid QueueRemove(int i)\n{\n   int n=ArraySize(q_pos);\n   for(int k=i;k<n-1;k++){ q_pos[k]=q_pos[k+1]; q_kind[k]=q_kind[k+1]; q_due[k]=q_due[k+1]; q_chart[k]=q_chart[k+1]; q_temp[k]=q_temp[k+1]; }\n   ArrayResize(q_pos,n-1); ArrayResize(q_kind,n-1); ArrayResize(q_due,n-1); ArrayResize(q_chart,n-1); ArrayResize(q_temp,n-1);\n}\nlong FindChart(string sym)\n{\n   long best=-1, id=ChartFirst();\n   while(id>=0)\n   {\n      if(ChartSymbol(id)==sym){ if(best<0) best=id; if(ChartPeriod(id)==InpShotTF) return id; }\n      id=ChartNext(id);\n   }\n   return best;\n}\nvoid DrawObj(long cid,string name,ENUM_OBJECT type,datetime t1,double p1,datetime t2,double p2,color c,int style,int width)\n{\n   ObjectDelete(cid,name);\n   if(!ObjectCreate(cid,name,type,0,t1,p1,t2,p2)) return;\n   ObjectSetInteger(cid,name,OBJPROP_COLOR,c); ObjectSetInteger(cid,name,OBJPROP_STYLE,style); ObjectSetInteger(cid,name,OBJPROP_WIDTH,width);\n   ObjectSetInteger(cid,name,OBJPROP_RAY_RIGHT,false); ObjectSetInteger(cid,name,OBJPROP_BACK,false); ObjectSetInteger(cid,name,OBJPROP_SELECTABLE,false);\n}\n// true = erledigt (Eintrag entfernen), false = sp\u00e4ter nochmal\nbool TakeShot(int qi)\n{\n   ulong pid=q_pos[qi]; int kind=q_kind[qi];\n   string sym=\"\"; long type=-1; datetime tIn=0,tOut=0; double pIn=0,pOut=0,prof=0; double slInit=0,tp=0; ulong orderIn=0;\n   if(kind==1)\n   {\n      if(!HistorySelectByPosition(pid)) return true;\n      double vIn=0,vOut=0;\n      for(int i=0;i<HistoryDealsTotal();i++)\n      {\n         ulong d=HistoryDealGetTicket(i); long e=HistoryDealGetInteger(d,DEAL_ENTRY), dt=HistoryDealGetInteger(d,DEAL_TYPE);\n         if(dt!=DEAL_TYPE_BUY && dt!=DEAL_TYPE_SELL) continue;\n         double v=HistoryDealGetDouble(d,DEAL_VOLUME), p=HistoryDealGetDouble(d,DEAL_PRICE);\n         prof+=HistoryDealGetDouble(d,DEAL_PROFIT)+HistoryDealGetDouble(d,DEAL_COMMISSION)+HistoryDealGetDouble(d,DEAL_SWAP)+HistoryDealGetDouble(d,DEAL_FEE);\n         if(e==DEAL_ENTRY_IN){ if(tIn==0){ tIn=(datetime)HistoryDealGetInteger(d,DEAL_TIME); sym=HistoryDealGetString(d,DEAL_SYMBOL); type=dt; orderIn=HistoryDealGetInteger(d,DEAL_ORDER);} pIn=(pIn*vIn+p*v)/(vIn+v); vIn+=v; }\n         else { pOut=(pOut*vOut+p*v)/(vOut+v); vOut+=v; tOut=(datetime)HistoryDealGetInteger(d,DEAL_TIME); tp=HistoryDealGetDouble(d,DEAL_TP); }\n      }\n      if(orderIn>0 && HistoryOrderSelect(orderIn)) slInit=HistoryOrderGetDouble(orderIn,ORDER_SL);\n      if(slInit<=0) slInit=CacheGet(pid);\n   }\n   else\n   {\n      if(!PositionSelectByTicket(pid)) return true;\n      sym=PositionGetString(POSITION_SYMBOL); type=(PositionGetInteger(POSITION_TYPE)==POSITION_TYPE_BUY)?DEAL_TYPE_BUY:DEAL_TYPE_SELL;\n      tIn=(datetime)PositionGetInteger(POSITION_TIME); pIn=PositionGetDouble(POSITION_PRICE_OPEN); slInit=PositionGetDouble(POSITION_SL); tp=PositionGetDouble(POSITION_TP);\n      tOut=TimeCurrent(); pOut=SymbolInfoDouble(sym,type==DEAL_TYPE_BUY?SYMBOL_BID:SYMBOL_ASK);\n   }\n   if(sym==\"\" || tIn==0) return true;\n   long cid=q_chart[qi];\n   if(cid<=0)\n   {\n      cid=FindChart(sym);\n      if(cid<0){ cid=ChartOpen(sym,InpShotTF); if(cid<=0) return true; q_chart[qi]=cid; q_temp[qi]=true; q_due[qi]=TimeLocal()+4; return false; } // Daten laden lassen\n   }\n   ChartSetInteger(cid,CHART_AUTOSCROLL,true); ChartNavigate(cid,CHART_END,0);\n   bool buy=(type==DEAL_TYPE_BUY);\n   color cRes=(kind==0)?clrDodgerBlue:(prof>=0?clrLime:clrRed);\n   datetime tEnd=(tOut>tIn)?tOut:tIn+PeriodSeconds((ENUM_TIMEFRAMES)ChartPeriod(cid));\n   DrawObj(cid,\"TJ_path\",OBJ_TREND,tIn,pIn,tEnd,pOut,cRes,STYLE_DASH,2);\n   DrawObj(cid,\"TJ_in\",buy?OBJ_ARROW_BUY:OBJ_ARROW_SELL,tIn,pIn,0,0,buy?clrDodgerBlue:clrOrangeRed,STYLE_SOLID,3);\n   if(kind==1) DrawObj(cid,\"TJ_out\",OBJ_ARROW_RIGHT_PRICE,tOut,pOut,0,0,cRes,STYLE_SOLID,2);\n   if(slInit>0) DrawObj(cid,\"TJ_sl\",OBJ_TREND,tIn,slInit,tEnd,slInit,clrRed,STYLE_DOT,1);\n   if(tp>0)     DrawObj(cid,\"TJ_tp\",OBJ_TREND,tIn,tp,tEnd,tp,clrLime,STYLE_DOT,1);\n   string lbl=(kind==0?\"Einstieg \":\"\")+(buy?\"Long \":\"Short \")+sym+(kind==1?\"   \"+(prof>=0?\"+\":\"\")+DoubleToString(prof,2)+\" \"+AccountInfoString(ACCOUNT_CURRENCY):\"\");\n   ObjectDelete(cid,\"TJ_lbl\");\n   if(ObjectCreate(cid,\"TJ_lbl\",OBJ_LABEL,0,0,0))\n   { ObjectSetInteger(cid,\"TJ_lbl\",OBJPROP_CORNER,CORNER_LEFT_UPPER); ObjectSetInteger(cid,\"TJ_lbl\",OBJPROP_XDISTANCE,12); ObjectSetInteger(cid,\"TJ_lbl\",OBJPROP_YDISTANCE,28);\n     ObjectSetString(cid,\"TJ_lbl\",OBJPROP_TEXT,lbl); ObjectSetInteger(cid,\"TJ_lbl\",OBJPROP_COLOR,cRes); ObjectSetInteger(cid,\"TJ_lbl\",OBJPROP_FONTSIZE,14); }\n   ChartRedraw(cid);\n   string tmp=\"TradeJournal_shot_tmp.png\";\n   bool ok=ChartScreenShot(cid,tmp,InpShotW,InpShotH,ALIGN_RIGHT);\n   ObjectsDeleteAll(cid,\"TJ_\"); ChartRedraw(cid);\n   if(q_temp[qi]) ChartClose(cid);\n   if(!ok){ Print(\"TradeJournal: Screenshot fehlgeschlagen \",GetLastError()); return true; }\n   // aus MQL5\\Files in den gemeinsamen Ordner kopieren\n   int h=FileOpen(tmp,FILE_READ|FILE_BIN); if(h==INVALID_HANDLE) return true;\n   uchar buf[]; FileReadArray(h,buf); FileClose(h); FileDelete(tmp);\n   string dst=\"TradeJournal\\\\shots\\\\\"+(string)AccountInfoInteger(ACCOUNT_LOGIN)+\"_\"+(string)pid+(kind==0?\"_open\":\"_close\")+\".png\";\n   int w=FileOpen(dst,FILE_WRITE|FILE_BIN|FILE_COMMON); if(w==INVALID_HANDLE) return true;\n   FileWriteArray(w,buf); FileClose(w);\n   Print(\"TradeJournal: Screenshot gespeichert \",dst);\n   return true;\n}\nvoid ProcessShots()\n{\n   for(int i=ArraySize(q_pos)-1;i>=0;i--) if(TimeLocal()>=q_due[i]) { if(TakeShot(i)) QueueRemove(i); }\n}\n\n//--- Events ---------------------------------------------------------\nbool InitExport()\n{\n   long login=AccountInfoInteger(ACCOUNT_LOGIN);\n   if(login<=0) return false;                     // noch nicht angemeldet (z. B. beim Kontowechsel)\n   g_file =\"TradeJournal\\\\trades_\"+(string)login+\".csv\";\n   g_cache=\"TradeJournal\\\\slcache_\"+(string)login+\".txt\";\n   FolderCreate(\"TradeJournal\",FILE_COMMON); FolderCreate(\"TradeJournal\\\\shots\",FILE_COMMON);\n   LoadCache();\n   if(InpHistoryDays>0) ExportHistory(TimeCurrent()-(datetime)InpHistoryDays*86400);\n   else if(!FileIsExist(g_file,FILE_COMMON)) WriteLine(\"\",true);\n   ScanOpen();\n   Comment(\"TradeJournal-Export aktiv \u00b7 Konto \",login,InpShotClose?\" \u00b7 Screenshots an\":\"\");\n   g_ready=true;\n   return true;\n}\nint OnInit()\n{\n   g_ready=false; ArrayResize(q_pos,0); ArrayResize(q_kind,0); ArrayResize(q_due,0); ArrayResize(q_chart,0); ArrayResize(q_temp,0);\n   EventSetTimer(1);\n   if(!InitExport()) Comment(\"TradeJournal-Export wartet auf Konto-Anmeldung \u2026\");\n   return INIT_SUCCEEDED;\n}\nvoid OnDeinit(const int reason){ EventKillTimer(); Comment(\"\"); }\nvoid OnTimer(){ if(!g_ready){ InitExport(); return; } ScanOpen(); ProcessShots(); }\nvoid OnTick(){}\n\nvoid OnTradeTransaction(const MqlTradeTransaction &trans,const MqlTradeRequest &req,const MqlTradeResult &res)\n{\n   if(!g_ready) return;\n   if(trans.type==TRADE_TRANSACTION_POSITION || trans.type==TRADE_TRANSACTION_REQUEST) { ScanOpen(); return; }\n   if(trans.type!=TRADE_TRANSACTION_DEAL_ADD) return;\n   ScanOpen();\n   if(!HistoryDealSelect(trans.deal)) return;\n   long e=HistoryDealGetInteger(trans.deal,DEAL_ENTRY);\n   if(e==DEAL_ENTRY_IN){ QueueShot(HistoryDealGetInteger(trans.deal,DEAL_POSITION_ID),0,2); return; }\n   if(e!=DEAL_ENTRY_OUT && e!=DEAL_ENTRY_OUT_BY && e!=DEAL_ENTRY_INOUT) return;\n   ulong pid=HistoryDealGetInteger(trans.deal,DEAL_POSITION_ID);\n   if(PositionSelectByTicket(pid)) return;      // Teil-Schlie\u00dfung: erst schreiben, wenn komplett zu\n   string r=BuildRow(pid);\n   if(r!=\"\"){ WriteLine(r); Print(\"TradeJournal: Trade \",pid,\" exportiert\"); QueueShot(pid,1,2); }\n}\n//+------------------------------------------------------------------+\n";
 /* ================= Shell / Router ================= */
 const NAV = [
   ['Übersicht'], ['dashboard', 'Dashboard', 'dash'], ['heute', 'Heute', 'sun'],
@@ -1528,10 +1707,15 @@ function renderSide() {
 }
 function renderBanner() {
   const l = limitState(); const b = $('#banner');
-  b.innerHTML = l.msgs.length ? `${ic('warn')}<b>Trade-Limit:</b> ${l.msgs.join(' ')} <span class="mut">Pause machen.</span>` : '';
+  b.classList.toggle('info', !l.msgs.length && (Auto.status === 'wartet' || (S.settings.propNotices || []).length > 0));
+  b.innerHTML = l.msgs.length ? `${ic('warn')}<b>Trade-Limit:</b> ${l.msgs.join(' ')} <span class="mut">Pause machen.</span>`
+    : (S.settings.propNotices || []).length ? `${ic('trophy')}<span><b>Prop-Tracker:</b> ${esc(S.settings.propNotices[0])}${S.settings.propNotices.length > 1 ? ` <span class="mut">(+${S.settings.propNotices.length - 1} weitere)</span>` : ''}</span><button class="btn sm" id="pnok">OK</button><a href="#/prop" class="btn sm">Ansehen</a>`
+    : Auto.status === 'wartet' ? `${ic('link')}<span>Der Browser verlangt nach jedem Start einmal deine Erlaubnis für den MT5-Ordner.</span><button class="btn pri sm" id="autores">Auto-Import fortsetzen</button>` : '';
+  const pk = $('#pnok'); if (pk) pk.onclick = () => { S.settings.propNotices.shift(); save(); renderBanner(); };
+  const ar = $('#autores'); if (ar) ar.onclick = () => Auto.resume().then(() => route()).catch(e => toast('Fortsetzen: ' + e.message, 5000));
 }
 function route() {
-  if (!S) return; computeBalances();
+  if (!S) return; computeBalances(); try { checkPropStatus(); } catch (e) { console.warn(e); }
   const parts = location.hash.slice(2).split('/'); const v = parts[0] || 'dashboard';
   renderSide(); renderBanner();
   window._pasteHandler = null; const el = $('#view'); el.innerHTML = '';
@@ -1606,6 +1790,9 @@ async function boot() {
   await DB.open(); S = await DB.get('kv', 'state'); if (!S) { S = freshState(); await saveNow(); }
   const f = freshState(); for (const k in f) if (S[k] == null) S[k] = f[k]; for (const k in f.settings) if (S.settings[k] == null) S.settings[k] = f.settings[k];
   for (const d of DEFAULT_DASH) if (!S.settings.dash.includes(d)) S.settings.dash.push(d);
+  // Aufräumen: versehentlich angelegtes Konto mit Login 0 (EA beim Kontowechsel)
+  const junk = S.accounts.filter(a => String(a.login) === '0');
+  if (junk.length) { const ids = new Set(junk.map(a => a.id)); S.accounts = S.accounts.filter(a => !ids.has(a.id)); S.trades = S.trades.filter(t => !ids.has(t.accountId)); if (ids.has(S.settings.accFilter)) S.settings.accFilter = 'all'; await saveNow(); }
   applyTheme(S.settings.theme); document.body.classList.toggle('collapsed', !!S.settings.collapsed);
   if (navigator.storage && navigator.storage.persist) navigator.storage.persist();
   await Auto.init(); route();

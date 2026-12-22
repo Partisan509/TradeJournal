@@ -1,9 +1,8 @@
 {
-  "version": "1.3.0",
+  "version": "1.6.1",
   "file": "TradeJournal.html",
   "notes": [
-    "Neu: KI-Coach – stelle Fragen zu deinem Trading, beantwortet mit deinen eigenen Daten",
-    "Wahlweise mit Claude (API-Schlüssel) oder kostenlos lokal mit Ollama",
-    "Fertige Fragen: Wochenanalyse, größte Schwäche, beste Bedingungen, Regeltreue, Verhalten nach Verlusten"
+    "Prop-Tracker: automatisches „bestanden“ / „nicht bestanden“",
+    "Regel „Max. Verlust pro Trade“ mit „Raus nach X Überschreitungen“ – inkl. Warnung eine Überschreitung vorher"
   ]
 }
