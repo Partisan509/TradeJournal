@@ -1,8 +1,8 @@
 {
-  "version": "1.6.1",
+  "version": "1.7.0",
   "file": "TradeJournal.html",
   "notes": [
-    "Prop-Tracker: automatisches „bestanden“ / „nicht bestanden“",
-    "Regel „Max. Verlust pro Trade“ mit „Raus nach X Überschreitungen“ – inkl. Warnung eine Überschreitung vorher"
+    "Neuer Name: GJ Desk",
+    "Deine Daten, Konten und Einstellungen bleiben unverändert"
   ]
 }

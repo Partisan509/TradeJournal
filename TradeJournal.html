@@ -1,6 +1,6 @@
 <!DOCTYPE html>
 <html lang="de"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
-<title>TradeJournal</title>
+<title>GJ Desk</title>
 <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24'%3E%3Crect width='24' height='24' rx='6' fill='%238b7cf6'/%3E%3Cpath d='M5 16l5-5 3 3 6-6' stroke='white' stroke-width='2' fill='none'/%3E%3C/svg%3E">
 <style>:root{--bg:#0b0d17;--bg2:#0f1220;--panel:#121524;--panel2:#181c2e;--border:#23283d;--text:#e8eaf3;--muted:#8a90a8;--accent:#8b7cf6;--accent2:#22b5f0;--green:#22c55e;--red:#f43f5e;--amber:#f5b400;--shadow:0 1px 0 rgba(255,255,255,.02)}
 *{box-sizing:border-box}
@@ -148,7 +148,7 @@ hr.s{border:0;border-top:1px solid var(--border);margin:16px 0}
 #banner.info{background:color-mix(in srgb,var(--accent) 16%,var(--bg));border-bottom-color:var(--accent)}
 </style></head>
 <body>
-<aside id="side"><div class="logo"><div class="lg"><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M3 17l6-6 4 4 8-8M15 7h6v6"/></svg></div><div><b>TradeJournal</b><small>Performance Hub</small></div></div><nav id="nav"></nav><div class="foot"></div></aside>
+<aside id="side"><div class="logo"><div class="lg"><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M3 17l6-6 4 4 8-8M15 7h6v6"/></svg></div><div><b>GJ Desk</b><small>Trading Journal</small></div></div><nav id="nav"></nav><div class="foot"></div></aside>
 <main id="main"><div id="banner"></div><div id="view"></div></main>
 <div id="modal" onclick="if(event.target===this)closeModal()"></div><div id="toast"></div>
 <script>
@@ -684,7 +684,7 @@ function shareDialog() {
     else { from = new Date(now.getFullYear(), now.getMonth() - 1, 1).getTime(); to = new Date(now.getFullYear(), now.getMonth(), 1).getTime() - 1; label = MON[new Date(from).getMonth()] + ' ' + new Date(from).getFullYear(); }
     const l = trades({ from, to }); const st = stats(l, un); const c = $('#shc', b); c.width = 1200; c.height = 630; const x = c.getContext('2d');
     const bg = x.createLinearGradient(0, 0, 1200, 630); bg.addColorStop(0, cssv('bg')); bg.addColorStop(1, cssv('panel2')); x.fillStyle = bg; x.fillRect(0, 0, 1200, 630);
-    x.fillStyle = cssv('muted'); x.font = '600 26px sans-serif'; x.fillText('TRADEJOURNAL · ' + label.toUpperCase(), 60, 80);
+    x.fillStyle = cssv('muted'); x.font = '600 26px sans-serif'; x.fillText('GJ DESK · ' + label.toUpperCase(), 60, 80);
     x.fillStyle = st.net >= 0 ? cssv('green') : cssv('red'); x.font = '800 96px sans-serif'; x.fillText(fmtU(st.net, un), 60, 200);
     const kp = [['Trades', String(st.n)], ['Trefferquote', fmt(st.wr, 1) + ' %'], ['Profit-Faktor', isFinite(st.pf) ? fmt(st.pf) : '∞'], ['Ø R', sgn(st.avgR) + ' R']];
     kp.forEach(([k, v], i) => { x.fillStyle = cssv('muted'); x.font = '24px sans-serif'; x.fillText(k, 60 + i * 270, 280); x.fillStyle = cssv('text'); x.font = '700 40px sans-serif'; x.fillText(v, 60 + i * 270, 330); });
@@ -693,7 +693,7 @@ function shareDialog() {
   };
   $$('#sp button', b).forEach(bt => bt.onclick = () => { p = bt.dataset.p; $$('#sp button', b).forEach(z => z.classList.toggle('on', z === bt)); draw(); });
   $$('#su button', b).forEach(bt => bt.onclick = () => { un = bt.dataset.u; $$('#su button', b).forEach(z => z.classList.toggle('on', z === bt)); draw(); });
-  $('#shdl', b).onclick = () => $('#shc', b).toBlob(bl => downloadBlob('tradejournal-' + dkey(Date.now()) + '.png', bl));
+  $('#shdl', b).onclick = () => $('#shc', b).toBlob(bl => downloadBlob('gj-desk-' + dkey(Date.now()) + '.png', bl));
   $('#shcp', b).onclick = () => $('#shc', b).toBlob(async bl => { try { await navigator.clipboard.write([new ClipboardItem({ 'image/png': bl })]); toast('Bild kopiert – in Discord mit Strg+V einfügen'); } catch (e) { toast('Kopieren nicht möglich – bitte als PNG speichern'); } });
   draw();
 }
@@ -1119,7 +1119,7 @@ VIEWS.konten = el => {
      <div class="help" style="margin-top:14px"><b style="color:var(--text)">Einrichtung (einmalig):</b><ol style="margin:8px 0 0;padding-left:18px;line-height:1.8">
       <li>„EA herunterladen“ → Datei in MT5 unter <code>Datei → Datenordner öffnen → MQL5\\Experts</code> ablegen.</li>
       <li>In MT5 im Navigator rechtsklick auf „Experts“ → Aktualisieren, dann <code>TradeJournal_Export</code> auf einen beliebigen Chart ziehen. Algo-Trading muss <i>nicht</i> an sein – der EA handelt nicht.</li>
-      <li>Hier „MT5-Ordner verbinden“ und den Ordner <code>%APPDATA%\\MetaQuotes\\Terminal\\Common\\Files\\TradeJournal</code> wählen (Pfad oben in das Explorer-Feld einfügen).</li>
+      <li>„MT5-Verbindung einrichten“ im Journal-Ordner einmal ausführen, dann hier „MT5-Ordner verbinden“ und den Journal-Ordner (z. B. <code>Dokumente\\TradeJournal</code>) wählen.</li>
       <li>Fertig: Jeder geschlossene Trade erscheint nach wenigen Sekunden – mit ursprünglichem Stop-Loss. Das Konto wird automatisch angelegt.</li></ol>
       <div style="margin-top:8px">Der Browser fragt nach jedem Neustart einmal nach Erlaubnis – dafür den Knopf „fortsetzen“ klicken.</div></div>
    </div>
@@ -1448,7 +1448,7 @@ function finishImport(fname, target, rows, info, tz) {
 }
 
 /* ================= Self-update ================= */
-const APP_VERSION = '1.6.1';
+const APP_VERSION = '1.7.0';
 const verCmp = (a, b) => { const x = String(a).split('.').map(Number), y = String(b).split('.').map(Number); for (let i = 0; i < 3; i++) { if ((x[i] || 0) !== (y[i] || 0)) return (x[i] || 0) - (y[i] || 0); } return 0; };
 const Upd = {
   info: null, busy: false,
@@ -1565,7 +1565,7 @@ ${days || 'keine'}
 ### Letzte ${Math.min(70, all.length)} Trades (Eröffnung | Symbol | Richtung | Session | R | Netto | Strategie | Tags | Emotion vorher | nachher | Regeln | Bewertung | Notiz | Erkenntnis)
 ${recent}`;
 }
-const AI_SYSTEM = `Du bist der KI-Coach im persönlichen Trading-Journal des Nutzers. Du bekommst unten seine echten Daten.
+const AI_SYSTEM = `Du bist der KI-Coach in GJ Desk, dem persönlichen Trading-Journal des Nutzers. Du bekommst unten seine echten Daten.
 Regeln:
 - Antworte auf Deutsch, knapp, strukturiert und sofort umsetzbar (kurze Überschriften, Aufzählungen, konkrete Zahlen aus den Daten).
 - Stütze jede Aussage auf die Daten. Erfinde keine Zahlen. Wenn etwas nicht in den Daten steht, sag das.
